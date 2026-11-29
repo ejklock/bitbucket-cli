@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.1] - 2026-11-29
+
+### Fixed
+
+- The `bitbucket-agent` npm package loads in OpenCode 2, which refused it at
+  start ("Plugin must export a default definition with an id and an effect
+  or setup function"). It now gives OpenCode 2 the `bitbucket` MCP server and
+  the `bitbucket` skill, keeps a user's own `bitbucket` server or skill, and
+  still loads in OpenCode 1.x.
+
 ## [1.5.0] - 2026-11-26
 
 ### Added
