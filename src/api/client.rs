@@ -259,6 +259,38 @@ impl BitbucketClient {
         self.handle_empty_response(response).await
     }
 
+    /// Fetch one page of a paginated endpoint: the page `cursor` names when
+    /// given (it replaces `query`), else the first page of `query`.
+    pub(crate) async fn get_page<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        cursor: Option<&str>,
+    ) -> Result<Paginated<T>> {
+        match cursor {
+            Some(cursor) => {
+                let url = cursor_url(&self.base_url, path, cursor)?;
+                self.get_absolute(&url).await
+            }
+            None => self.get_with_query(path, query).await,
+        }
+    }
+
+    /// One page of a listing: `params` are its query parameters, an absent
+    /// value left out; `cursor` replaces them as in [`Self::get_page`].
+    pub(crate) async fn get_listing<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        params: &[(&str, Option<String>)],
+        cursor: Option<&str>,
+    ) -> Result<Paginated<T>> {
+        let query: Vec<(&str, &str)> = params
+            .iter()
+            .filter_map(|(key, value)| value.as_deref().map(|value| (*key, value)))
+            .collect();
+        self.get_page(path, &query, cursor).await
+    }
+
     /// Fetch all pages of a paginated endpoint
     pub async fn get_all_pages<T: DeserializeOwned>(&self, path: &str) -> Result<Vec<T>> {
         let mut all_items = Vec::new();
@@ -336,6 +368,23 @@ impl BitbucketClient {
     }
 }
 
+/// The URL of the page a cursor names: the cursor is the query string of a
+/// previous page's `next` link, always appended to the listing's own path on
+/// the API base, so it cannot send the credential anywhere else.
+pub(crate) fn cursor_url(base_url: &str, path: &str, cursor: &str) -> Result<String> {
+    let cursor = cursor.strip_prefix('?').unwrap_or(cursor);
+    if cursor.is_empty()
+        || cursor
+            .chars()
+            .any(|c| c == '#' || c.is_whitespace() || c.is_control())
+    {
+        anyhow::bail!(
+            "invalid --cursor {cursor:?}: pass the next_cursor of a previous page unchanged"
+        );
+    }
+    Ok(format!("{base_url}{path}?{cursor}"))
+}
+
 #[derive(serde::Deserialize)]
 struct ApiError {
     error: ApiErrorDetail,
@@ -344,4 +393,84 @@ struct ApiError {
 #[derive(serde::Deserialize)]
 struct ApiErrorDetail {
     message: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BitbucketClient, cursor_url};
+    use crate::auth::Credential;
+    use crate::models::Paginated;
+    use wiremock::matchers::{method, path, query_param, query_param_is_missing};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const BASE: &str = "https://api.bitbucket.org/2.0";
+    const ACTIVITY: &str = "/repositories/a/b/pullrequests/1/activity";
+
+    #[test]
+    fn cursor_url_appends_the_cursor_to_the_listing_path() {
+        assert_eq!(
+            cursor_url(BASE, ACTIVITY, "ctx=abc&pagelen=25").unwrap(),
+            format!("{BASE}{ACTIVITY}?ctx=abc&pagelen=25")
+        );
+        assert_eq!(
+            cursor_url(BASE, ACTIVITY, "?page=2").unwrap(),
+            format!("{BASE}{ACTIVITY}?page=2")
+        );
+    }
+
+    #[test]
+    fn cursor_url_rejects_what_is_not_a_bare_query_string() {
+        for cursor in ["", "?", "page=2#x", "page=2 x", "page=2\nx", "a=1\tb"] {
+            assert!(cursor_url(BASE, ACTIVITY, cursor).is_err(), "{cursor:?}");
+        }
+    }
+
+    fn client_for(server: &MockServer) -> BitbucketClient {
+        let credential = Credential::ApiKey {
+            username: "user".to_string(),
+            api_key: "key".to_string(),
+        };
+        BitbucketClient::with_base_url(credential, &server.uri()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn get_page_with_a_cursor_sends_only_the_cursor_query() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(ACTIVITY))
+            .and(query_param("ctx", "abc"))
+            .and(query_param_is_missing("sort"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "values": [7], "next": null
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let page: Paginated<u32> = client_for(&server)
+            .get_page(ACTIVITY, &[("sort", "-created_on")], Some("ctx=abc"))
+            .await
+            .unwrap();
+        assert_eq!(page.values, vec![7]);
+    }
+
+    #[tokio::test]
+    async fn get_page_without_a_cursor_sends_the_query() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(ACTIVITY))
+            .and(query_param("sort", "-created_on"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "values": [1, 2]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let page: Paginated<u32> = client_for(&server)
+            .get_page(ACTIVITY, &[("sort", "-created_on")], None)
+            .await
+            .unwrap();
+        assert_eq!(page.values, vec![1, 2]);
+    }
 }

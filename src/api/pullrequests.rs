@@ -15,6 +15,8 @@ pub(crate) struct PrListFilters<'a> {
     pub sort: Option<&'a str>,
     pub page: Option<u32>,
     pub pagelen: Option<u32>,
+    /// The `next_cursor` of a previous page; replaces every other filter.
+    pub cursor: Option<&'a str>,
 }
 
 /// Input for [`BitbucketClient::add_pr_comment_full`]: the comment body plus
@@ -61,28 +63,20 @@ impl BitbucketClient {
         repo_slug: &str,
         filters: PrListFilters<'_>,
     ) -> Result<Paginated<PullRequest>> {
-        let mut params = Vec::new();
-
-        for state in filters.states {
-            params.push(("state", state.to_string()));
-        }
-        if let Some(q) = filters.query {
-            params.push(("q", q.to_string()));
-        }
-        if let Some(s) = filters.sort {
-            params.push(("sort", s.to_string()));
-        }
-        if let Some(p) = filters.page {
-            params.push(("page", p.to_string()));
-        }
-        if let Some(len) = filters.pagelen {
-            params.push(("pagelen", len.to_string()));
-        }
-
-        let query_refs: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let mut params: Vec<(&str, Option<String>)> = filters
+            .states
+            .iter()
+            .map(|state| ("state", Some(state.to_string())))
+            .collect();
+        params.extend([
+            ("q", filters.query.map(str::to_owned)),
+            ("sort", filters.sort.map(str::to_owned)),
+            ("page", filters.page.map(|p| p.to_string())),
+            ("pagelen", filters.pagelen.map(|len| len.to_string())),
+        ]);
 
         let path = format!("/repositories/{}/{}/pullrequests", workspace, repo_slug);
-        self.get_with_query(&path, &query_refs).await
+        self.get_listing(&path, &params, filters.cursor).await
     }
 
     /// Get a specific pull request
@@ -238,6 +232,29 @@ impl BitbucketClient {
         collect_limited(first_page, max_items, |next_url| async move {
             self.get_absolute(&next_url).await
         })
+        .await
+    }
+
+    /// One page of a pull request's comments, newest first: the page `cursor`
+    /// names, else the first page of `pagelen` comments.
+    pub(crate) async fn list_pr_comments_page(
+        &self,
+        workspace: &str,
+        repo_slug: &str,
+        pr_id: u64,
+        pagelen: u32,
+        cursor: Option<&str>,
+    ) -> Result<Paginated<PullRequestComment>> {
+        let path = format!(
+            "/repositories/{}/{}/pullrequests/{}/comments",
+            workspace, repo_slug, pr_id
+        );
+        let len = pagelen.clamp(1, 100).to_string();
+        self.get_page(
+            &path,
+            &[("sort", "-created_on"), ("pagelen", len.as_str())],
+            cursor,
+        )
         .await
     }
 
@@ -398,20 +415,16 @@ impl BitbucketClient {
         repo_slug: &str,
         pr_id: u64,
         pagelen: Option<u32>,
+        cursor: Option<&str>,
     ) -> Result<Paginated<PrCommit>> {
         let path = format!(
             "/repositories/{}/{}/pullrequests/{}/commits",
             workspace, repo_slug, pr_id
         );
 
-        match pagelen {
-            Some(len) => {
-                let len = len.to_string();
-                self.get_with_query(&path, &[("pagelen", len.as_str())])
-                    .await
-            }
-            None => self.get(&path).await,
-        }
+        let len = pagelen.map(|len| len.to_string());
+        let query: Vec<(&str, &str)> = len.iter().map(|len| ("pagelen", len.as_str())).collect();
+        self.get_page(&path, &query, cursor).await
     }
 
     /// List all commit statuses (builds) for a pull request's head commit
@@ -435,20 +448,16 @@ impl BitbucketClient {
         repo_slug: &str,
         pr_id: u64,
         pagelen: Option<u32>,
+        cursor: Option<&str>,
     ) -> Result<Paginated<DiffStat>> {
         let path = format!(
             "/repositories/{}/{}/pullrequests/{}/diffstat",
             workspace, repo_slug, pr_id
         );
 
-        match pagelen {
-            Some(len) => {
-                let len = len.to_string();
-                self.get_with_query(&path, &[("pagelen", len.as_str())])
-                    .await
-            }
-            None => self.get(&path).await,
-        }
+        let len = pagelen.map(|len| len.to_string());
+        let query: Vec<(&str, &str)> = len.iter().map(|len| ("pagelen", len.as_str())).collect();
+        self.get_page(&path, &query, cursor).await
     }
 
     /// List all tasks on a pull request
@@ -540,20 +549,16 @@ impl BitbucketClient {
         repo_slug: &str,
         pr_id: u64,
         pagelen: Option<u32>,
+        cursor: Option<&str>,
     ) -> Result<Paginated<PrActivity>> {
         let path = format!(
             "/repositories/{}/{}/pullrequests/{}/activity",
             workspace, repo_slug, pr_id
         );
 
-        match pagelen {
-            Some(len) => {
-                let len = len.to_string();
-                self.get_with_query(&path, &[("pagelen", len.as_str())])
-                    .await
-            }
-            None => self.get(&path).await,
-        }
+        let len = pagelen.map(|len| len.to_string());
+        let query: Vec<(&str, &str)> = len.iter().map(|len| ("pagelen", len.as_str())).collect();
+        self.get_page(&path, &query, cursor).await
     }
 }
 

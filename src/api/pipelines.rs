@@ -14,6 +14,8 @@ pub(crate) struct PipelineListFilters<'a> {
     pub status: Option<&'a str>,
     pub target_branch: Option<&'a str>,
     pub sort: Option<&'a str>,
+    /// The `next_cursor` of a previous page; replaces every other filter.
+    pub cursor: Option<&'a str>,
 }
 
 impl BitbucketClient {
@@ -55,7 +57,7 @@ impl BitbucketClient {
         let query_refs: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
 
         let path = format!("/repositories/{}/{}/pipelines", workspace, repo_slug);
-        self.get_with_query(&path, &query_refs).await
+        self.get_page(&path, &query_refs, filters.cursor).await
     }
 
     /// Get a specific pipeline
@@ -103,12 +105,14 @@ impl BitbucketClient {
         workspace: &str,
         repo_slug: &str,
         pipeline_uuid: &str,
-    ) -> Result<Paginated<PipelineStep>> {
+    ) -> Result<Vec<PipelineStep>> {
+        // Every page: the API's default page holds 10 steps, and a pipeline
+        // with more must not look shorter than it is.
         let path = format!(
-            "/repositories/{}/{}/pipelines/{}/steps",
+            "/repositories/{}/{}/pipelines/{}/steps?pagelen=100",
             workspace, repo_slug, pipeline_uuid
         );
-        self.get(&path).await
+        self.get_all_pages(&path).await
     }
 
     /// Get a specific pipeline step
@@ -151,28 +155,36 @@ impl BitbucketClient {
     /// bounds how many of the repo's recent pipelines are scanned and is
     /// capped at Bitbucket's pagelen ceiling of 100; on repos that churn more
     /// than 100 pipelines between the commit landing and this call, matches
-    /// older than that window will be missed.
+    /// older than that window are on the scanned page's `next` link: pass its
+    /// cursor to scan the next window. The returned page keeps the scanned
+    /// page's links, its values only the matches.
     pub async fn list_pipelines_for_commit(
         &self,
         workspace: &str,
         repo_slug: &str,
         commit_hash: &str,
         scan_limit: u32,
-    ) -> Result<Vec<Pipeline>> {
+        cursor: Option<&str>,
+    ) -> Result<Paginated<Pipeline>> {
         let pagelen = scan_limit.clamp(1, 100);
-        let pipelines = self
-            .list_pipelines(workspace, repo_slug, None, Some(pagelen))
+        let mut scanned = self
+            .list_pipelines_filtered(
+                workspace,
+                repo_slug,
+                PipelineListFilters {
+                    pagelen: Some(pagelen),
+                    cursor,
+                    ..Default::default()
+                },
+            )
             .await?;
-        Ok(pipelines
-            .values
-            .into_iter()
-            .filter(|p| {
-                p.target
-                    .commit
-                    .as_ref()
-                    .is_some_and(|c| commit_hashes_match(&c.hash, commit_hash))
-            })
-            .collect())
+        scanned.values.retain(|p| {
+            p.target
+                .commit
+                .as_ref()
+                .is_some_and(|c| commit_hashes_match(&c.hash, commit_hash))
+        });
+        Ok(scanned)
     }
 
     /// Get pipeline by build number
@@ -706,5 +718,57 @@ mod tests {
         assert!(!commit_hashes_match("", "abc123"));
         assert!(!commit_hashes_match("abc123", ""));
         assert!(!commit_hashes_match("", ""));
+    }
+}
+
+#[cfg(test)]
+mod steps_tests {
+    use crate::api::BitbucketClient;
+    use crate::auth::Credential;
+    use serde_json::json;
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const STEPS: &str = "/repositories/ws/repo/pipelines/p1/steps";
+
+    fn steps(range: std::ops::Range<u32>) -> Vec<serde_json::Value> {
+        range
+            .map(|i| json!({"uuid": format!("{{s{i}}}"), "name": format!("step {i}")}))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn list_pipeline_steps_returns_every_step_across_pages() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(STEPS))
+            .and(query_param("page", "2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "values": steps(10..12)
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(STEPS))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "values": steps(0..10),
+                "next": format!("{}{STEPS}?page=2", server.uri())
+            })))
+            .mount(&server)
+            .await;
+        let credential = Credential::ApiKey {
+            username: "user".to_string(),
+            api_key: "key".to_string(),
+        };
+        let client = BitbucketClient::with_base_url(credential, &server.uri()).unwrap();
+
+        let all = client
+            .list_pipeline_steps("ws", "repo", "p1")
+            .await
+            .unwrap();
+
+        let names: Vec<_> = all.iter().filter_map(|s| s.name.clone()).collect();
+        assert_eq!(names.len(), 12, "{names:?}");
+        assert_eq!(names.last().map(String::as_str), Some("step 11"));
     }
 }

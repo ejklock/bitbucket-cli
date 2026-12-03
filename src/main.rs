@@ -36,6 +36,7 @@ fn run() -> Result<()> {
     cli::set_workspace_override(cli.workspace.clone());
     cli::set_profile_override(cli.profile.clone());
     cli::set_output_format(cli.output);
+    cli::set_page_info(cli.page_info);
 
     block_on_detached(dispatch(cli.command, cli.workspace))
 }

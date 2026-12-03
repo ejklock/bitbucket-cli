@@ -7,7 +7,7 @@ use tabled::{Table, Tabled};
 
 use super::{confirm_or_abort, parse_repo, resolve_workspace};
 use crate::api::BitbucketClient;
-use crate::cli::pagination::effective_limit;
+use crate::cli::pagination::{PageMeta, effective_limit, more_hint, print_listing};
 use crate::models::{
     Pipeline, PipelineResultName, PipelineStateName, PipelineStep, PipelineVariable,
     PipelineVariableInput, TriggerPipelineRequest, TriggerPipelineSelector,
@@ -39,6 +39,10 @@ pub enum PipelineCommands {
         /// Page number to fetch
         #[arg(long)]
         page: Option<u32>,
+
+        /// Continue a listing: the next_cursor of a previous page (see --page-info)
+        #[arg(long)]
+        cursor: Option<String>,
     },
 
     /// View pipeline details
@@ -379,7 +383,8 @@ impl PipelineCommands {
                 target_branch,
                 sort,
                 page,
-            } => list(repo, limit, status, target_branch, sort, page).await,
+                cursor,
+            } => list(repo, limit, status, target_branch, sort, page, cursor).await,
             PipelineCommands::View {
                 repo,
                 build,
@@ -417,6 +422,7 @@ async fn list(
     target_branch: Option<String>,
     sort: Option<String>,
     page: Option<u32>,
+    cursor: Option<String>,
 ) -> Result<()> {
     let (workspace, repo_slug) = parse_repo(&repo)?;
     let client = BitbucketClient::from_stored().await?;
@@ -432,12 +438,13 @@ async fn list(
                 status: status.as_deref(),
                 target_branch: target_branch.as_deref(),
                 sort: sort.as_deref(),
+                cursor: cursor.as_deref(),
             },
         )
         .await?;
 
     if super::output_json() {
-        return super::print_json(&pipelines.values);
+        return print_listing(&pipelines.values, &PageMeta::of(&pipelines));
     }
 
     if pipelines.values.is_empty() {
@@ -449,6 +456,10 @@ async fn list(
 
     let table = Table::new(rows).to_string();
     println!("{}", table);
+
+    if let Some(hint) = more_hint(&PageMeta::of(&pipelines)) {
+        println!("{hint}");
+    }
 
     Ok(())
 }
@@ -558,7 +569,7 @@ async fn view(
                 &workspace,
                 &repo_slug,
                 &pipeline.uuid,
-                &steps.values,
+                &steps,
                 &selector,
             )
             .await?;
@@ -578,7 +589,7 @@ async fn view(
                 &workspace,
                 &repo_slug,
                 &pipeline.uuid,
-                &steps.values,
+                &steps,
                 show_logs.then_some(full_logs),
             )
             .await;
@@ -612,12 +623,12 @@ async fn view_json(
                 workspace,
                 repo_slug,
                 &pipeline.uuid,
-                &steps.values,
+                &steps,
                 selector,
             )
             .await?,
         ],
-        None => steps.values,
+        None => steps,
     };
 
     super::print_json(&serde_json::json!({
@@ -1116,131 +1127,119 @@ async fn config_text(
 impl VariableCommands {
     pub async fn run(self) -> Result<()> {
         match self {
-            VariableCommands::List { repo } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                let variables = client
-                    .list_pipeline_variables(&workspace, &repo_slug)
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&masked_variables(&variables));
-                }
-
-                if variables.is_empty() {
-                    println!("No pipeline variables found");
-                    return Ok(());
-                }
-
-                let table = Table::new(variable_rows(&variables)).to_string();
-                println!("{}", table);
-
-                Ok(())
-            }
+            VariableCommands::List { repo } => variable_list(repo).await,
 
             VariableCommands::Set {
                 repo,
                 key,
                 value,
                 secured,
-            } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
+            } => variable_set(repo, key, value, secured).await,
 
-                let input = PipelineVariableInput {
-                    key: key.clone(),
-                    value,
-                    secured,
-                };
-
-                let variables = client
-                    .list_pipeline_variables(&workspace, &repo_slug)
-                    .await?;
-                match find_variable_uuid(&variables, &key) {
-                    Some(uuid) => {
-                        let variable = client
-                            .update_pipeline_variable(&workspace, &repo_slug, &uuid, &input)
-                            .await
-                            .with_context(|| {
-                                format!(
-                                    "updating variable '{}' (it may have been deleted \
-                                     concurrently — re-run to create it)",
-                                    key
-                                )
-                            })?;
-                        if super::output_json() {
-                            return super::print_json(&variable);
-                        }
-                        println!("{} Updated pipeline variable {}", "✓".green(), key.cyan());
-                    }
-                    None => {
-                        let variable = client
-                            .create_pipeline_variable(&workspace, &repo_slug, &input)
-                            .await?;
-                        if super::output_json() {
-                            return super::print_json(&variable);
-                        }
-                        println!("{} Created pipeline variable {}", "✓".green(), key.cyan());
-                    }
-                }
-
-                Ok(())
-            }
-
-            VariableCommands::Delete { repo, key, yes } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                let variables = client
-                    .list_pipeline_variables(&workspace, &repo_slug)
-                    .await?;
-                let uuid = find_variable_uuid(&variables, &key).ok_or_else(|| {
-                    anyhow::anyhow!("No pipeline variable named '{}' in {}", key, repo)
-                })?;
-
-                if !yes && !confirm_or_abort(format!("Delete pipeline variable {}?", key.red()))? {
-                    return Ok(());
-                }
-
-                client
-                    .delete_pipeline_variable(&workspace, &repo_slug, &uuid)
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&serde_json::json!({"ok": true}));
-                }
-
-                println!("{} Deleted pipeline variable {}", "✓".green(), key);
-
-                Ok(())
-            }
+            VariableCommands::Delete { repo, key, yes } => variable_delete(repo, key, yes).await,
         }
     }
+}
+
+async fn variable_list(repo: String) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let variables = client
+        .list_pipeline_variables(&workspace, &repo_slug)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&masked_variables(&variables));
+    }
+
+    if variables.is_empty() {
+        println!("No pipeline variables found");
+        return Ok(());
+    }
+
+    let table = Table::new(variable_rows(&variables)).to_string();
+    println!("{}", table);
+
+    Ok(())
+}
+
+async fn variable_set(repo: String, key: String, value: String, secured: bool) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let input = PipelineVariableInput {
+        key: key.clone(),
+        value,
+        secured,
+    };
+
+    let variables = client
+        .list_pipeline_variables(&workspace, &repo_slug)
+        .await?;
+    match find_variable_uuid(&variables, &key) {
+        Some(uuid) => {
+            let variable = client
+                .update_pipeline_variable(&workspace, &repo_slug, &uuid, &input)
+                .await
+                .with_context(|| {
+                    format!(
+                        "updating variable '{}' (it may have been deleted \
+                             concurrently — re-run to create it)",
+                        key
+                    )
+                })?;
+            if super::output_json() {
+                return super::print_json(&variable);
+            }
+            println!("{} Updated pipeline variable {}", "✓".green(), key.cyan());
+        }
+        None => {
+            let variable = client
+                .create_pipeline_variable(&workspace, &repo_slug, &input)
+                .await?;
+            if super::output_json() {
+                return super::print_json(&variable);
+            }
+            println!("{} Created pipeline variable {}", "✓".green(), key.cyan());
+        }
+    }
+
+    Ok(())
+}
+
+async fn variable_delete(repo: String, key: String, yes: bool) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let variables = client
+        .list_pipeline_variables(&workspace, &repo_slug)
+        .await?;
+    let uuid = find_variable_uuid(&variables, &key)
+        .ok_or_else(|| anyhow::anyhow!("No pipeline variable named '{}' in {}", key, repo))?;
+
+    if !yes && !confirm_or_abort(format!("Delete pipeline variable {}?", key.red()))? {
+        return Ok(());
+    }
+
+    client
+        .delete_pipeline_variable(&workspace, &repo_slug, &uuid)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&serde_json::json!({"ok": true}));
+    }
+
+    println!("{} Deleted pipeline variable {}", "✓".green(), key);
+
+    Ok(())
 }
 
 impl WorkspaceVariableCommands {
     pub async fn run(self) -> Result<()> {
         match self {
             WorkspaceVariableCommands::List { workspace } => {
-                let workspace = resolve_workspace(workspace)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                let variables = client.list_workspace_pipeline_variables(&workspace).await?;
-
-                if super::output_json() {
-                    return super::print_json(&masked_variables(&variables));
-                }
-
-                if variables.is_empty() {
-                    println!("No workspace pipeline variables found");
-                    return Ok(());
-                }
-
-                let table = Table::new(variable_rows(&variables)).to_string();
-                println!("{}", table);
-
-                Ok(())
+                workspace_variable_list(workspace).await
             }
 
             WorkspaceVariableCommands::Set {
@@ -1248,309 +1247,362 @@ impl WorkspaceVariableCommands {
                 value,
                 workspace,
                 secured,
-            } => {
-                let workspace = resolve_workspace(workspace)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                let input = PipelineVariableInput {
-                    key: key.clone(),
-                    value,
-                    secured,
-                };
-
-                let variables = client.list_workspace_pipeline_variables(&workspace).await?;
-                match find_variable_uuid(&variables, &key) {
-                    Some(uuid) => {
-                        let variable = client
-                            .update_workspace_pipeline_variable(&workspace, &uuid, &input)
-                            .await
-                            .with_context(|| {
-                                format!(
-                                    "updating variable '{}' (it may have been deleted \
-                                     concurrently — re-run to create it)",
-                                    key
-                                )
-                            })?;
-                        if super::output_json() {
-                            return super::print_json(&variable);
-                        }
-                        println!(
-                            "{} Updated workspace pipeline variable {}",
-                            "✓".green(),
-                            key.cyan()
-                        );
-                    }
-                    None => {
-                        let variable = client
-                            .create_workspace_pipeline_variable(&workspace, &input)
-                            .await?;
-                        if super::output_json() {
-                            return super::print_json(&variable);
-                        }
-                        println!(
-                            "{} Created workspace pipeline variable {}",
-                            "✓".green(),
-                            key.cyan()
-                        );
-                    }
-                }
-
-                Ok(())
-            }
+            } => workspace_variable_set(key, value, workspace, secured).await,
 
             WorkspaceVariableCommands::Delete {
                 key,
                 workspace,
                 yes,
-            } => {
-                let workspace = resolve_workspace(workspace)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                let variables = client.list_workspace_pipeline_variables(&workspace).await?;
-                let uuid = find_variable_uuid(&variables, &key).ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "No workspace pipeline variable named '{}' in {}",
-                        key,
-                        workspace
-                    )
-                })?;
-
-                if !yes
-                    && !confirm_or_abort(format!(
-                        "Delete workspace pipeline variable {}?",
-                        key.red()
-                    ))?
-                {
-                    return Ok(());
-                }
-
-                client
-                    .delete_workspace_pipeline_variable(&workspace, &uuid)
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&serde_json::json!({"ok": true}));
-                }
-
-                println!(
-                    "{} Deleted workspace pipeline variable {}",
-                    "✓".green(),
-                    key
-                );
-
-                Ok(())
-            }
+            } => workspace_variable_delete(key, workspace, yes).await,
         }
     }
+}
+
+async fn workspace_variable_list(workspace: Option<String>) -> Result<()> {
+    let workspace = resolve_workspace(workspace)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let variables = client.list_workspace_pipeline_variables(&workspace).await?;
+
+    if super::output_json() {
+        return super::print_json(&masked_variables(&variables));
+    }
+
+    if variables.is_empty() {
+        println!("No workspace pipeline variables found");
+        return Ok(());
+    }
+
+    let table = Table::new(variable_rows(&variables)).to_string();
+    println!("{}", table);
+
+    Ok(())
+}
+
+async fn workspace_variable_set(
+    key: String,
+    value: String,
+    workspace: Option<String>,
+    secured: bool,
+) -> Result<()> {
+    let workspace = resolve_workspace(workspace)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let input = PipelineVariableInput {
+        key: key.clone(),
+        value,
+        secured,
+    };
+
+    let variables = client.list_workspace_pipeline_variables(&workspace).await?;
+    match find_variable_uuid(&variables, &key) {
+        Some(uuid) => {
+            let variable = client
+                .update_workspace_pipeline_variable(&workspace, &uuid, &input)
+                .await
+                .with_context(|| {
+                    format!(
+                        "updating variable '{}' (it may have been deleted \
+                             concurrently — re-run to create it)",
+                        key
+                    )
+                })?;
+            if super::output_json() {
+                return super::print_json(&variable);
+            }
+            println!(
+                "{} Updated workspace pipeline variable {}",
+                "✓".green(),
+                key.cyan()
+            );
+        }
+        None => {
+            let variable = client
+                .create_workspace_pipeline_variable(&workspace, &input)
+                .await?;
+            if super::output_json() {
+                return super::print_json(&variable);
+            }
+            println!(
+                "{} Created workspace pipeline variable {}",
+                "✓".green(),
+                key.cyan()
+            );
+        }
+    }
+
+    Ok(())
+}
+
+async fn workspace_variable_delete(
+    key: String,
+    workspace: Option<String>,
+    yes: bool,
+) -> Result<()> {
+    let workspace = resolve_workspace(workspace)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let variables = client.list_workspace_pipeline_variables(&workspace).await?;
+    let uuid = find_variable_uuid(&variables, &key).ok_or_else(|| {
+        anyhow::anyhow!(
+            "No workspace pipeline variable named '{}' in {}",
+            key,
+            workspace
+        )
+    })?;
+
+    if !yes && !confirm_or_abort(format!("Delete workspace pipeline variable {}?", key.red()))? {
+        return Ok(());
+    }
+
+    client
+        .delete_workspace_pipeline_variable(&workspace, &uuid)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&serde_json::json!({"ok": true}));
+    }
+
+    println!(
+        "{} Deleted workspace pipeline variable {}",
+        "✓".green(),
+        key
+    );
+
+    Ok(())
 }
 
 impl ScheduleCommands {
     pub async fn run(self) -> Result<()> {
         match self {
-            ScheduleCommands::List { repo } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                let schedules = client
-                    .list_pipeline_schedules(&workspace, &repo_slug)
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&schedules);
-                }
-
-                if schedules.is_empty() {
-                    println!("No pipeline schedules found");
-                    return Ok(());
-                }
-
-                let rows: Vec<ScheduleRow> = schedules
-                    .iter()
-                    .map(|s| ScheduleRow {
-                        enabled: if s.enabled.unwrap_or(false) {
-                            "yes".to_string()
-                        } else {
-                            "no".to_string()
-                        },
-                        cron: s.cron_pattern.clone().unwrap_or_else(|| "-".to_string()),
-                        branch: schedule_branch(s.target.as_ref()),
-                        uuid: s.uuid.clone(),
-                    })
-                    .collect();
-
-                let table = Table::new(rows).to_string();
-                println!("{}", table);
-
-                Ok(())
-            }
+            ScheduleCommands::List { repo } => schedule_list(repo).await,
 
             ScheduleCommands::Create { repo, branch, cron } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                let schedule = client
-                    .create_pipeline_schedule(&workspace, &repo_slug, &branch, &cron)
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&schedule);
-                }
-
-                println!(
-                    "{} Created schedule {} on branch {} ({})",
-                    "✓".green(),
-                    schedule.uuid,
-                    branch.cyan(),
-                    schedule.cron_pattern.as_deref().unwrap_or(&cron)
-                );
-
-                Ok(())
+                schedule_create(repo, branch, cron).await
             }
 
-            ScheduleCommands::Delete { repo, uuid, yes } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-                let uuid = ensure_braced_uuid(&uuid);
-
-                if !yes && !confirm_or_abort(format!("Delete pipeline schedule {}?", uuid.red()))? {
-                    return Ok(());
-                }
-
-                client
-                    .delete_pipeline_schedule(&workspace, &repo_slug, &uuid)
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&serde_json::json!({"ok": true}));
-                }
-
-                println!("{} Deleted pipeline schedule {}", "✓".green(), uuid);
-
-                Ok(())
-            }
+            ScheduleCommands::Delete { repo, uuid, yes } => schedule_delete(repo, uuid, yes).await,
         }
     }
+}
+
+async fn schedule_list(repo: String) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let schedules = client
+        .list_pipeline_schedules(&workspace, &repo_slug)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&schedules);
+    }
+
+    if schedules.is_empty() {
+        println!("No pipeline schedules found");
+        return Ok(());
+    }
+
+    let rows: Vec<ScheduleRow> = schedules
+        .iter()
+        .map(|s| ScheduleRow {
+            enabled: if s.enabled.unwrap_or(false) {
+                "yes".to_string()
+            } else {
+                "no".to_string()
+            },
+            cron: s.cron_pattern.clone().unwrap_or_else(|| "-".to_string()),
+            branch: schedule_branch(s.target.as_ref()),
+            uuid: s.uuid.clone(),
+        })
+        .collect();
+
+    let table = Table::new(rows).to_string();
+    println!("{}", table);
+
+    Ok(())
+}
+
+async fn schedule_create(repo: String, branch: String, cron: String) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let schedule = client
+        .create_pipeline_schedule(&workspace, &repo_slug, &branch, &cron)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&schedule);
+    }
+
+    println!(
+        "{} Created schedule {} on branch {} ({})",
+        "✓".green(),
+        schedule.uuid,
+        branch.cyan(),
+        schedule.cron_pattern.as_deref().unwrap_or(&cron)
+    );
+
+    Ok(())
+}
+
+async fn schedule_delete(repo: String, uuid: String, yes: bool) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+    let uuid = ensure_braced_uuid(&uuid);
+
+    if !yes && !confirm_or_abort(format!("Delete pipeline schedule {}?", uuid.red()))? {
+        return Ok(());
+    }
+
+    client
+        .delete_pipeline_schedule(&workspace, &repo_slug, &uuid)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&serde_json::json!({"ok": true}));
+    }
+
+    println!("{} Deleted pipeline schedule {}", "✓".green(), uuid);
+
+    Ok(())
 }
 
 impl CacheCommands {
     pub async fn run(self) -> Result<()> {
         match self {
-            CacheCommands::List { repo } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
+            CacheCommands::List { repo } => cache_list(repo).await,
 
-                let caches = client.list_pipeline_caches(&workspace, &repo_slug).await?;
-
-                if super::output_json() {
-                    return super::print_json(&caches);
-                }
-
-                if caches.is_empty() {
-                    println!("No pipeline caches found");
-                    return Ok(());
-                }
-
-                let rows: Vec<CacheRow> = caches
-                    .iter()
-                    .map(|c| CacheRow {
-                        name: c.name.clone().unwrap_or_else(|| "-".to_string()),
-                        path: c.path.clone().unwrap_or_else(|| "-".to_string()),
-                        size: c
-                            .file_size_bytes
-                            .map(format_bytes)
-                            .unwrap_or_else(|| "-".to_string()),
-                        uuid: c.uuid.clone(),
-                    })
-                    .collect();
-
-                let table = Table::new(rows).to_string();
-                println!("{}", table);
-
-                Ok(())
-            }
-
-            CacheCommands::Delete { repo, name, yes } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                let caches = client.list_pipeline_caches(&workspace, &repo_slug).await?;
-                let matches: Vec<_> = caches
-                    .into_iter()
-                    .filter(|c| c.name.as_deref() == Some(name.as_str()))
-                    .collect();
-
-                if matches.is_empty() {
-                    anyhow::bail!("No pipeline cache named '{}' in {}", name, repo);
-                }
-
-                if !yes
-                    && !confirm_or_abort(format!(
-                        "Delete {} pipeline cache(s) named {}?",
-                        matches.len(),
-                        name.red()
-                    ))?
-                {
-                    return Ok(());
-                }
-
-                let total = matches.len();
-                let json = super::output_json();
-                let mut deleted = 0usize;
-                let mut failures: Vec<(String, anyhow::Error)> = Vec::new();
-
-                // Delete every match rather than aborting on the first error, so
-                // a single bad cache doesn't leave the rest stranded.
-                for cache in &matches {
-                    match client
-                        .delete_pipeline_cache(&workspace, &repo_slug, &cache.uuid)
-                        .await
-                    {
-                        Ok(()) => {
-                            deleted += 1;
-                            if !json {
-                                println!("{} Deleted pipeline cache {}", "✓".green(), cache.uuid);
-                            }
-                        }
-                        Err(e) => failures.push((cache.uuid.clone(), e)),
-                    }
-                }
-
-                let failed = failures.len();
-
-                if failed > 0 {
-                    for (uuid, e) in &failures {
-                        eprintln!(
-                            "{} could not delete pipeline cache {}: {}",
-                            "⚠".yellow(),
-                            uuid,
-                            e
-                        );
-                    }
-                    anyhow::bail!(
-                        "Deleted {} of {} pipeline cache(s) named '{}' ({} failed)",
-                        deleted,
-                        total,
-                        name,
-                        failed
-                    );
-                }
-
-                if json {
-                    return super::print_json(&serde_json::json!({"ok": true, "deleted": deleted}));
-                }
-
-                println!(
-                    "{} Deleted {} of {} pipeline cache(s) named {}",
-                    "✓".green(),
-                    deleted,
-                    total,
-                    name
-                );
-
-                Ok(())
-            }
+            CacheCommands::Delete { repo, name, yes } => cache_delete(repo, name, yes).await,
         }
     }
+}
+
+async fn cache_list(repo: String) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let caches = client.list_pipeline_caches(&workspace, &repo_slug).await?;
+
+    if super::output_json() {
+        return super::print_json(&caches);
+    }
+
+    if caches.is_empty() {
+        println!("No pipeline caches found");
+        return Ok(());
+    }
+
+    let rows: Vec<CacheRow> = caches
+        .iter()
+        .map(|c| CacheRow {
+            name: c.name.clone().unwrap_or_else(|| "-".to_string()),
+            path: c.path.clone().unwrap_or_else(|| "-".to_string()),
+            size: c
+                .file_size_bytes
+                .map(format_bytes)
+                .unwrap_or_else(|| "-".to_string()),
+            uuid: c.uuid.clone(),
+        })
+        .collect();
+
+    let table = Table::new(rows).to_string();
+    println!("{}", table);
+
+    Ok(())
+}
+
+/// Delete every cache in `uuids` rather than aborting on the first error, so
+/// a single bad cache doesn't leave the rest stranded. Returns how many were
+/// deleted and the failures.
+async fn delete_caches(
+    client: &BitbucketClient,
+    workspace: &str,
+    repo_slug: &str,
+    uuids: &[&str],
+    json: bool,
+) -> (usize, Vec<(String, anyhow::Error)>) {
+    let mut deleted = 0usize;
+    let mut failures = Vec::new();
+    for uuid in uuids {
+        match client
+            .delete_pipeline_cache(workspace, repo_slug, uuid)
+            .await
+        {
+            Ok(()) => {
+                deleted += 1;
+                if !json {
+                    println!("{} Deleted pipeline cache {}", "✓".green(), uuid);
+                }
+            }
+            Err(e) => failures.push((uuid.to_string(), e)),
+        }
+    }
+    (deleted, failures)
+}
+
+async fn cache_delete(repo: String, name: String, yes: bool) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let caches = client.list_pipeline_caches(&workspace, &repo_slug).await?;
+    let matches: Vec<_> = caches
+        .into_iter()
+        .filter(|c| c.name.as_deref() == Some(name.as_str()))
+        .collect();
+
+    if matches.is_empty() {
+        anyhow::bail!("No pipeline cache named '{}' in {}", name, repo);
+    }
+
+    if !yes
+        && !confirm_or_abort(format!(
+            "Delete {} pipeline cache(s) named {}?",
+            matches.len(),
+            name.red()
+        ))?
+    {
+        return Ok(());
+    }
+
+    let total = matches.len();
+    let json = super::output_json();
+    let uuids: Vec<&str> = matches.iter().map(|c| c.uuid.as_str()).collect();
+    let (deleted, failures) = delete_caches(&client, &workspace, &repo_slug, &uuids, json).await;
+
+    let failed = failures.len();
+
+    if failed > 0 {
+        for (uuid, e) in &failures {
+            eprintln!(
+                "{} could not delete pipeline cache {}: {}",
+                "⚠".yellow(),
+                uuid,
+                e
+            );
+        }
+        anyhow::bail!(
+            "Deleted {} of {} pipeline cache(s) named '{}' ({} failed)",
+            deleted,
+            total,
+            name,
+            failed
+        );
+    }
+
+    if json {
+        return super::print_json(&serde_json::json!({"ok": true, "deleted": deleted}));
+    }
+
+    println!(
+        "{} Deleted {} of {} pipeline cache(s) named {}",
+        "✓".green(),
+        deleted,
+        total,
+        name
+    );
+
+    Ok(())
 }
 
 /// How often the waiting commands re-check a pipeline.
@@ -1795,18 +1847,19 @@ pub(crate) fn format_status(
         PipelineStateName::Paused => "PAUSED".yellow().to_string(),
         PipelineStateName::Halted => "HALTED".red().to_string(),
         PipelineStateName::Completed => {
-            if let Some(result) = result {
-                match result {
-                    PipelineResultName::Successful => "SUCCESS".green().to_string(),
-                    PipelineResultName::Failed => "FAILED".red().to_string(),
-                    PipelineResultName::Error => "ERROR".red().to_string(),
-                    PipelineResultName::Stopped => "STOPPED".yellow().to_string(),
-                    PipelineResultName::Expired => "EXPIRED".dimmed().to_string(),
-                }
-            } else {
-                "COMPLETED".normal().to_string()
-            }
+            result.map_or_else(|| "COMPLETED".normal().to_string(), format_result)
         }
+    }
+}
+
+/// The colored label of a completed pipeline's result.
+fn format_result(result: &PipelineResultName) -> String {
+    match result {
+        PipelineResultName::Successful => "SUCCESS".green().to_string(),
+        PipelineResultName::Failed => "FAILED".red().to_string(),
+        PipelineResultName::Error => "ERROR".red().to_string(),
+        PipelineResultName::Stopped => "STOPPED".yellow().to_string(),
+        PipelineResultName::Expired => "EXPIRED".dimmed().to_string(),
     }
 }
 

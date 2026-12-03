@@ -3,6 +3,18 @@ use anyhow::Result;
 use super::BitbucketClient;
 use crate::models::{CreateRepositoryRequest, Paginated, Repository, UpdateRepositoryRequest};
 
+/// Server-side filters for [`BitbucketClient::list_repositories_filtered`].
+#[derive(Default)]
+pub(crate) struct RepoListFilters<'a> {
+    pub role: Option<&'a str>,
+    pub query: Option<&'a str>,
+    pub sort: Option<&'a str>,
+    pub page: Option<u32>,
+    pub pagelen: Option<u32>,
+    /// The `next_cursor` of a previous page; replaces every other filter.
+    pub cursor: Option<&'a str>,
+}
+
 impl BitbucketClient {
     /// List repositories for a workspace
     pub async fn list_repositories(
@@ -11,8 +23,15 @@ impl BitbucketClient {
         page: Option<u32>,
         pagelen: Option<u32>,
     ) -> Result<Paginated<Repository>> {
-        self.list_repositories_filtered(workspace, None, None, None, page, pagelen)
-            .await
+        self.list_repositories_filtered(
+            workspace,
+            RepoListFilters {
+                page,
+                pagelen,
+                ..Default::default()
+            },
+        )
+        .await
     }
 
     /// List repositories for a workspace with optional filters.
@@ -21,37 +40,21 @@ impl BitbucketClient {
     /// that role (member, contributor, admin, or owner), `query` is a
     /// Bitbucket query (BBQL) expression passed as the `q` parameter, and
     /// `sort` names a field to sort by (prefix with `-` for descending).
-    pub async fn list_repositories_filtered(
+    pub(crate) async fn list_repositories_filtered(
         &self,
         workspace: &str,
-        role: Option<&str>,
-        query: Option<&str>,
-        sort: Option<&str>,
-        page: Option<u32>,
-        pagelen: Option<u32>,
+        filters: RepoListFilters<'_>,
     ) -> Result<Paginated<Repository>> {
-        let mut params = Vec::new();
-
-        if let Some(role) = role {
-            params.push(("role", role.to_string()));
-        }
-        if let Some(q) = query {
-            params.push(("q", q.to_string()));
-        }
-        if let Some(sort) = sort {
-            params.push(("sort", sort.to_string()));
-        }
-        if let Some(p) = page {
-            params.push(("page", p.to_string()));
-        }
-        if let Some(len) = pagelen {
-            params.push(("pagelen", len.to_string()));
-        }
-
-        let query_refs: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let params = [
+            ("role", filters.role.map(str::to_owned)),
+            ("q", filters.query.map(str::to_owned)),
+            ("sort", filters.sort.map(str::to_owned)),
+            ("page", filters.page.map(|p| p.to_string())),
+            ("pagelen", filters.pagelen.map(|len| len.to_string())),
+        ];
 
         let path = format!("/repositories/{}", workspace);
-        self.get_with_query(&path, &query_refs).await
+        self.get_listing(&path, &params, filters.cursor).await
     }
 
     /// Get a specific repository

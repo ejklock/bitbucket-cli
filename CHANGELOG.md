@@ -5,6 +5,34 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-03
+
+### Added
+
+- MCP operations for pull request tasks: `pr_task_list` on `bitbucket_read`
+  (every task, across all pages), `pr_task_add` and `pr_task_resolve` on
+  `bitbucket_write`.
+- Listings take `--cursor`: `pr list`, `pr list-comments`, `pr activity`,
+  `pr commits`, `pr diffstat`, `pr pipelines`, `pipeline list` and `repo list`
+  fetch the page a previous `next_cursor` names. `pr activity`, `pr commits`,
+  `pr diffstat`, `pr list-comments` and `pr pipelines` could only return their
+  first page before. The MCP operations take the same `cursor` argument.
+- Global `--page-info` flag: with `--output json`, a listing prints
+  `{values, has_more, next_cursor, page, size}` instead of a bare array. The
+  MCP server always sets it, so an agent can tell a partial list from a
+  complete one.
+
+### Changed
+
+- In table mode, a listing with more results prints the `--cursor` that
+  fetches them instead of a `--limit` or `--page` hint.
+
+### Fixed
+
+- `bitbucket pipeline view` (and the MCP `pipeline_view`) showed at most 10
+  steps, the API's default page: a pipeline with more steps looked shorter
+  than it was. It now reads every page of steps.
+
 ## [1.5.1] - 2026-11-29
 
 ### Fixed
