@@ -5,7 +5,7 @@ use tabled::{Table, Tabled};
 
 use super::parse_repo;
 use crate::api::BitbucketClient;
-use crate::cli::pagination::effective_limit;
+use crate::cli::pagination::{PageMeta, effective_limit, more_hint, print_listing};
 use crate::models::{
     BranchInfo, CreatePullRequestRequest, MergePullRequestRequest, MergeStrategy, PrActivity,
     PullRequest, PullRequestBranchRef, PullRequestComment, PullRequestState,
@@ -14,6 +14,16 @@ use crate::models::{
 
 #[derive(Subcommand)]
 pub enum PrCommands {
+    #[command(flatten)]
+    Lifecycle(PrLifecycleCommands),
+    #[command(flatten)]
+    Review(PrReviewCommands),
+    #[command(flatten)]
+    Inspect(PrInspectCommands),
+}
+
+#[derive(Subcommand)]
+pub enum PrLifecycleCommands {
     /// List pull requests
     List {
         /// Repository in format workspace/repo-slug
@@ -38,8 +48,11 @@ pub enum PrCommands {
         /// Number of results
         #[arg(short, long, default_value = "25")]
         limit: u32,
-    },
 
+        /// Continue a listing: the next_cursor of a previous page (see --page-info)
+        #[arg(long)]
+        cursor: Option<String>,
+    },
     /// View pull request details
     View {
         /// Repository in format workspace/repo-slug
@@ -52,7 +65,6 @@ pub enum PrCommands {
         #[arg(short, long)]
         web: bool,
     },
-
     /// Create a new pull request
     Create {
         /// Repository in format workspace/repo-slug
@@ -82,7 +94,6 @@ pub enum PrCommands {
         #[arg(long)]
         reviewers: Option<String>,
     },
-
     /// Edit an existing pull request
     Edit {
         /// Repository in format workspace/repo-slug
@@ -107,7 +118,6 @@ pub enum PrCommands {
         #[arg(short, long)]
         destination: Option<String>,
     },
-
     /// Merge a pull request
     Merge {
         /// Repository in format workspace/repo-slug
@@ -128,7 +138,6 @@ pub enum PrCommands {
         #[arg(long)]
         close_source_branch: bool,
     },
-
     /// Approve a pull request
     Approve {
         /// Repository in format workspace/repo-slug
@@ -137,7 +146,6 @@ pub enum PrCommands {
         /// Pull request ID
         id: u64,
     },
-
     /// Remove your approval from a pull request
     Unapprove {
         /// Repository in format workspace/repo-slug
@@ -146,7 +154,6 @@ pub enum PrCommands {
         /// Pull request ID
         id: u64,
     },
-
     /// Request changes on a pull request
     RequestChanges {
         /// Repository in format workspace/repo-slug
@@ -155,7 +162,6 @@ pub enum PrCommands {
         /// Pull request ID
         id: u64,
     },
-
     /// Withdraw your request for changes on a pull request
     UnrequestChanges {
         /// Repository in format workspace/repo-slug
@@ -164,7 +170,10 @@ pub enum PrCommands {
         /// Pull request ID
         id: u64,
     },
+}
 
+#[derive(Subcommand)]
+pub enum PrReviewCommands {
     /// Decline a pull request
     Decline {
         /// Repository in format workspace/repo-slug
@@ -173,7 +182,6 @@ pub enum PrCommands {
         /// Pull request ID
         id: u64,
     },
-
     /// Checkout a pull request branch locally
     Checkout {
         /// Repository in format workspace/repo-slug
@@ -182,7 +190,6 @@ pub enum PrCommands {
         /// Pull request ID
         id: u64,
     },
-
     /// View pull request diff
     Diff {
         /// Repository in format workspace/repo-slug
@@ -191,7 +198,6 @@ pub enum PrCommands {
         /// Pull request ID
         id: u64,
     },
-
     /// Add a comment to a pull request
     Comment {
         /// Repository in format workspace/repo-slug
@@ -216,7 +222,6 @@ pub enum PrCommands {
         #[arg(long)]
         parent: Option<u64>,
     },
-
     /// Edit a comment on a pull request
     EditComment {
         /// Repository in format workspace/repo-slug
@@ -233,7 +238,6 @@ pub enum PrCommands {
         #[arg(short, long)]
         body: String,
     },
-
     /// Delete a comment on a pull request
     DeleteComment {
         /// Repository in format workspace/repo-slug
@@ -250,7 +254,6 @@ pub enum PrCommands {
         #[arg(short, long)]
         yes: bool,
     },
-
     /// Resolve a comment thread on a pull request
     ResolveComment {
         /// Repository in format workspace/repo-slug
@@ -263,7 +266,6 @@ pub enum PrCommands {
         /// Comment ID
         comment_id: u64,
     },
-
     /// Reopen a resolved comment thread on a pull request
     UnresolveComment {
         /// Repository in format workspace/repo-slug
@@ -276,7 +278,6 @@ pub enum PrCommands {
         /// Comment ID
         comment_id: u64,
     },
-
     /// List comments on a pull request
     ListComments {
         /// Repository in format workspace/repo-slug
@@ -288,8 +289,15 @@ pub enum PrCommands {
         /// Number of results
         #[arg(short, long, default_value = "25")]
         limit: u32,
-    },
 
+        /// Continue a listing: the next_cursor of a previous page (see --page-info)
+        #[arg(long)]
+        cursor: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum PrInspectCommands {
     /// View a specific comment on a pull request
     ViewComment {
         /// Repository in format workspace/repo-slug
@@ -302,7 +310,6 @@ pub enum PrCommands {
         /// Comment ID
         comment_id: u64,
     },
-
     /// List pipelines for the PR's head commit
     Pipelines {
         /// Repository in format workspace/repo-slug
@@ -314,8 +321,11 @@ pub enum PrCommands {
         /// Maximum recent pipelines to scan for matches (capped at 100)
         #[arg(short, long, default_value = "100")]
         scan_limit: u32,
-    },
 
+        /// Continue a listing: the next_cursor of a previous page (see --page-info)
+        #[arg(long)]
+        cursor: Option<String>,
+    },
     /// List commits on a pull request
     Commits {
         /// Repository in format workspace/repo-slug
@@ -327,8 +337,11 @@ pub enum PrCommands {
         /// Number of results
         #[arg(short, long, default_value = "25")]
         limit: u32,
-    },
 
+        /// Continue a listing: the next_cursor of a previous page (see --page-info)
+        #[arg(long)]
+        cursor: Option<String>,
+    },
     /// Show build statuses for a pull request
     Statuses {
         /// Repository in format workspace/repo-slug
@@ -337,7 +350,6 @@ pub enum PrCommands {
         /// Pull request ID
         id: u64,
     },
-
     /// Show the per-file change summary for a pull request
     Diffstat {
         /// Repository in format workspace/repo-slug
@@ -349,14 +361,16 @@ pub enum PrCommands {
         /// Number of results
         #[arg(short, long, default_value = "25")]
         limit: u32,
-    },
 
+        /// Continue a listing: the next_cursor of a previous page (see --page-info)
+        #[arg(long)]
+        cursor: Option<String>,
+    },
     /// Manage tasks on a pull request
     Task {
         #[command(subcommand)]
         command: TaskCommands,
     },
-
     /// Show the activity feed for a pull request
     Activity {
         /// Repository in format workspace/repo-slug
@@ -368,8 +382,11 @@ pub enum PrCommands {
         /// Number of results
         #[arg(short, long, default_value = "25")]
         limit: u32,
-    },
 
+        /// Continue a listing: the next_cursor of a previous page (see --page-info)
+        #[arg(long)]
+        cursor: Option<String>,
+    },
     /// Print the patch (mbox-style) for a pull request
     Patch {
         /// Repository in format workspace/repo-slug
@@ -576,152 +593,29 @@ struct CommentRow {
 impl PrCommands {
     pub async fn run(self) -> Result<()> {
         match self {
-            PrCommands::List {
+            PrCommands::Lifecycle(command) => command.run().await,
+            PrCommands::Review(command) => command.run().await,
+            PrCommands::Inspect(command) => command.run().await,
+        }
+    }
+}
+
+impl PrLifecycleCommands {
+    pub async fn run(self) -> Result<()> {
+        match self {
+            PrLifecycleCommands::List {
                 repo,
                 state,
                 query,
                 sort,
                 page,
                 limit,
-            } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
+                cursor,
+            } => pr_list(repo, state, query, sort, page, limit, cursor).await,
 
-                let states: Vec<PullRequestState> = state.into_iter().map(Into::into).collect();
-                let prs = client
-                    .list_pull_requests_filtered(
-                        &workspace,
-                        &repo_slug,
-                        crate::api::pullrequests::PrListFilters {
-                            states: &states,
-                            query: query.as_deref(),
-                            sort: sort.as_deref(),
-                            page,
-                            pagelen: Some(limit.clamp(1, 100)),
-                        },
-                    )
-                    .await?;
+            PrLifecycleCommands::View { repo, id, web } => pr_view(repo, id, web).await,
 
-                if super::output_json() {
-                    return super::print_json(&prs.values);
-                }
-
-                if prs.values.is_empty() {
-                    println!("No pull requests found");
-                    return Ok(());
-                }
-
-                let rows: Vec<PrRow> = prs
-                    .values
-                    .iter()
-                    .map(|pr| PrRow {
-                        id: pr.id,
-                        title: pr.title.chars().take(50).collect(),
-                        author: pr.author.display_name.clone(),
-                        state: format_state(&pr.state),
-                        updated: pr.updated_on.format("%Y-%m-%d").to_string(),
-                    })
-                    .collect();
-
-                let table = Table::new(rows).to_string();
-                println!("{}", table);
-
-                if prs.next.is_some() {
-                    println!(
-                        "{} More pull requests available; use --page/--limit to see more.",
-                        "ℹ".blue()
-                    );
-                }
-
-                Ok(())
-            }
-
-            PrCommands::View { repo, id, web } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-                let pr = client.get_pull_request(&workspace, &repo_slug, id).await?;
-
-                if web {
-                    if let Some(links) = &pr.links {
-                        if let Some(html) = &links.html {
-                            open::that(&html.href)?;
-                            println!("Opened {} in browser", html.href.cyan());
-                            return Ok(());
-                        }
-                    }
-                    anyhow::bail!("Could not find PR URL");
-                }
-
-                if super::output_json() {
-                    return super::print_json(&pr);
-                }
-
-                println!("{} {} #{}", format_state(&pr.state), pr.title.bold(), pr.id);
-                println!("{}", "─".repeat(60));
-
-                println!(
-                    "{} {} → {}",
-                    "Branches:".dimmed(),
-                    pr.source.branch.name.cyan(),
-                    pr.destination.branch.name.green()
-                );
-                println!("{} {}", "Author:".dimmed(), pr.author.display_name);
-                println!(
-                    "{} {}",
-                    "Created:".dimmed(),
-                    pr.created_on.format("%Y-%m-%d %H:%M")
-                );
-                println!(
-                    "{} {}",
-                    "Updated:".dimmed(),
-                    pr.updated_on.format("%Y-%m-%d %H:%M")
-                );
-
-                if let Some(count) = pr.comment_count {
-                    println!("{} {}", "Comments:".dimmed(), count);
-                }
-
-                if let Some(tasks) = pr.task_count {
-                    if tasks > 0 {
-                        println!("{} {}", "Tasks:".dimmed(), tasks);
-                    }
-                }
-
-                // Show reviewers/approvals
-                if let Some(participants) = &pr.participants {
-                    let approvals: Vec<_> = participants
-                        .iter()
-                        .filter(|p| p.approved)
-                        .map(|p| p.user.display_name.clone())
-                        .collect();
-
-                    if !approvals.is_empty() {
-                        println!(
-                            "{} {}",
-                            "Approved by:".dimmed(),
-                            approvals.join(", ").green()
-                        );
-                    }
-                }
-
-                if let Some(description) = &pr.description {
-                    if !description.is_empty() {
-                        println!();
-                        println!("{}", description);
-                    }
-                }
-
-                if let Some(links) = &pr.links {
-                    if let Some(html) = &links.html {
-                        println!();
-                        println!("{} {}", "URL:".dimmed(), html.href.cyan());
-                    }
-                }
-
-                Ok(())
-            }
-
-            PrCommands::Create {
+            PrLifecycleCommands::Create {
                 repo,
                 title,
                 source,
@@ -730,885 +624,1168 @@ impl PrCommands {
                 close_source_branch,
                 reviewers,
             } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                let request = CreatePullRequestRequest {
+                pr_create(
+                    repo,
                     title,
-                    source: PullRequestBranchRef {
-                        branch: BranchInfo { name: source },
-                    },
-                    destination: destination.map(|d| PullRequestBranchRef {
-                        branch: BranchInfo { name: d },
-                    }),
-                    description: body,
-                    close_source_branch: Some(close_source_branch),
-                    reviewers: reviewers.as_deref().map(parse_reviewers),
-                };
-
-                let pr = client
-                    .create_pull_request(&workspace, &repo_slug, &request)
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&pr);
-                }
-
-                println!("{} Created pull request #{}", "✓".green(), pr.id);
-
-                if let Some(links) = &pr.links {
-                    if let Some(html) = &links.html {
-                        println!("{} {}", "URL:".dimmed(), html.href.cyan());
-                    }
-                }
-
-                Ok(())
+                    source,
+                    destination,
+                    body,
+                    close_source_branch,
+                    reviewers,
+                )
+                .await
             }
 
-            PrCommands::Edit {
+            PrLifecycleCommands::Edit {
                 repo,
                 id,
                 title,
                 body,
                 reviewers,
                 destination,
-            } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
+            } => pr_edit(repo, id, title, body, reviewers, destination).await,
 
-                let request = UpdatePullRequestRequest {
-                    title,
-                    description: body,
-                    reviewers: reviewers.as_deref().map(parse_reviewers),
-                    destination: destination.map(|d| PullRequestBranchRef {
-                        branch: BranchInfo { name: d },
-                    }),
-                };
-
-                if request.is_empty() {
-                    anyhow::bail!(
-                        "Nothing to edit: pass at least one of --title, --body, --reviewers, or --destination"
-                    );
-                }
-
-                let client = BitbucketClient::from_stored().await?;
-                let pr = client
-                    .update_pull_request(&workspace, &repo_slug, id, &request)
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&pr);
-                }
-
-                println!("{} Updated pull request #{}", "✓".green(), pr.id);
-
-                Ok(())
-            }
-
-            PrCommands::Merge {
+            PrLifecycleCommands::Merge {
                 repo,
                 id,
                 strategy,
                 message,
                 close_source_branch,
-            } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
+            } => pr_merge(repo, id, strategy, message, close_source_branch).await,
 
-                let request = MergePullRequestRequest {
-                    merge_type: Some("pullrequest".to_string()),
-                    message,
-                    close_source_branch: Some(close_source_branch),
-                    merge_strategy: Some(strategy.into()),
-                };
+            PrLifecycleCommands::Approve { repo, id } => pr_approve(repo, id).await,
 
-                let pr = client
-                    .merge_pull_request(&workspace, &repo_slug, id, Some(&request))
-                    .await?;
+            PrLifecycleCommands::Unapprove { repo, id } => pr_unapprove(repo, id).await,
 
-                if super::output_json() {
-                    return super::print_json(&pr);
-                }
+            PrLifecycleCommands::RequestChanges { repo, id } => pr_request_changes(repo, id).await,
 
-                println!("{} Merged pull request #{}", "✓".green(), pr.id);
-
-                Ok(())
+            PrLifecycleCommands::UnrequestChanges { repo, id } => {
+                pr_unrequest_changes(repo, id).await
             }
+        }
+    }
+}
 
-            PrCommands::Approve { repo, id } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
+impl PrReviewCommands {
+    pub async fn run(self) -> Result<()> {
+        match self {
+            PrReviewCommands::Decline { repo, id } => pr_decline(repo, id).await,
 
-                client
-                    .approve_pull_request(&workspace, &repo_slug, id)
-                    .await?;
+            PrReviewCommands::Checkout { repo, id } => pr_checkout(repo, id).await,
 
-                if super::output_json() {
-                    return super::print_json(&serde_json::json!({"ok": true}));
-                }
+            PrReviewCommands::Diff { repo, id } => pr_diff(repo, id).await,
 
-                println!("{} Approved pull request #{}", "✓".green(), id);
-
-                Ok(())
-            }
-
-            PrCommands::Unapprove { repo, id } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                client
-                    .unapprove_pull_request(&workspace, &repo_slug, id)
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&serde_json::json!({"ok": true}));
-                }
-
-                println!("{} Removed approval from pull request #{}", "✓".green(), id);
-
-                Ok(())
-            }
-
-            PrCommands::RequestChanges { repo, id } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                client
-                    .request_pr_changes(&workspace, &repo_slug, id)
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&serde_json::json!({"ok": true}));
-                }
-
-                println!("{} Requested changes on pull request #{}", "✓".green(), id);
-
-                Ok(())
-            }
-
-            PrCommands::UnrequestChanges { repo, id } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                client
-                    .unrequest_pr_changes(&workspace, &repo_slug, id)
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&serde_json::json!({"ok": true}));
-                }
-
-                println!(
-                    "{} Withdrew request for changes on pull request #{}",
-                    "✓".green(),
-                    id
-                );
-
-                Ok(())
-            }
-
-            PrCommands::Decline { repo, id } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                let pr = client
-                    .decline_pull_request(&workspace, &repo_slug, id)
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&pr);
-                }
-
-                println!("{} Declined pull request #{}", "✓".green(), id);
-
-                Ok(())
-            }
-
-            PrCommands::Checkout { repo, id } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                let pr = client.get_pull_request(&workspace, &repo_slug, id).await?;
-                checkout_pr_branch(&pr, &workspace, &repo_slug).await
-            }
-
-            PrCommands::Diff { repo, id } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                let diff = client.get_pr_diff(&workspace, &repo_slug, id).await?;
-                println!("{}", diff);
-
-                Ok(())
-            }
-
-            PrCommands::Comment {
+            PrReviewCommands::Comment {
                 repo,
                 id,
                 body,
                 path,
                 line,
                 parent,
-            } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
+            } => pr_comment(repo, id, body, path, line, parent).await,
 
-                let comment = client
-                    .add_pr_comment_full(
-                        &workspace,
-                        &repo_slug,
-                        id,
-                        crate::api::pullrequests::PrCommentInput {
-                            content: &body,
-                            path: path.as_deref(),
-                            line,
-                            parent,
-                        },
-                    )
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&comment);
-                }
-
-                println!("{} Added comment to pull request #{}", "✓".green(), id);
-
-                Ok(())
-            }
-
-            PrCommands::EditComment {
+            PrReviewCommands::EditComment {
                 repo,
                 id,
                 comment_id,
                 body,
-            } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
+            } => pr_edit_comment(repo, id, comment_id, body).await,
 
-                let comment = client
-                    .update_pr_comment(&workspace, &repo_slug, id, comment_id, &body)
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&comment);
-                }
-
-                println!(
-                    "{} Updated comment #{} on pull request #{}",
-                    "✓".green(),
-                    comment_id,
-                    id
-                );
-
-                Ok(())
-            }
-
-            PrCommands::DeleteComment {
+            PrReviewCommands::DeleteComment {
                 repo,
                 id,
                 comment_id,
                 yes,
-            } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
+            } => pr_delete_comment(repo, id, comment_id, yes).await,
 
-                if !yes
-                    && !super::confirm_or_abort(format!(
-                        "Delete comment #{} on PR #{}?",
-                        comment_id, id
-                    ))?
-                {
-                    return Ok(());
-                }
-
-                let client = BitbucketClient::from_stored().await?;
-                client
-                    .delete_pr_comment(&workspace, &repo_slug, id, comment_id)
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&serde_json::json!({"ok": true}));
-                }
-
-                println!(
-                    "{} Deleted comment #{} from pull request #{}",
-                    "✓".green(),
-                    comment_id,
-                    id
-                );
-
-                Ok(())
-            }
-
-            PrCommands::ResolveComment {
+            PrReviewCommands::ResolveComment {
                 repo,
                 id,
                 comment_id,
-            } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
+            } => pr_resolve_comment(repo, id, comment_id).await,
 
-                client
-                    .resolve_pr_comment(&workspace, &repo_slug, id, comment_id)
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&serde_json::json!({"ok": true}));
-                }
-
-                println!(
-                    "{} Resolved comment thread #{} on pull request #{}",
-                    "✓".green(),
-                    comment_id,
-                    id
-                );
-
-                Ok(())
-            }
-
-            PrCommands::UnresolveComment {
+            PrReviewCommands::UnresolveComment {
                 repo,
                 id,
                 comment_id,
-            } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
+            } => pr_unresolve_comment(repo, id, comment_id).await,
 
-                client
-                    .unresolve_pr_comment(&workspace, &repo_slug, id, comment_id)
-                    .await?;
+            PrReviewCommands::ListComments {
+                repo,
+                id,
+                limit,
+                cursor,
+            } => pr_list_comments(repo, id, limit, cursor).await,
+        }
+    }
+}
 
-                if super::output_json() {
-                    return super::print_json(&serde_json::json!({"ok": true}));
-                }
+impl PrInspectCommands {
+    pub async fn run(self) -> Result<()> {
+        match self {
+            PrInspectCommands::ViewComment {
+                repo,
+                id,
+                comment_id,
+            } => pr_view_comment(repo, id, comment_id).await,
 
-                println!(
-                    "{} Reopened comment thread #{} on pull request #{}",
-                    "✓".green(),
-                    comment_id,
-                    id
-                );
-
-                Ok(())
-            }
-
-            PrCommands::ListComments { repo, id, limit } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                let comments = client
-                    .list_recent_pr_comments(&workspace, &repo_slug, id, limit as usize)
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&newest_comments_chronological(
-                        comments,
-                        limit as usize,
-                    ));
-                }
-
-                if comments.is_empty() {
-                    println!("No comments found");
-                    return Ok(());
-                }
-
-                let hit_limit = comments.len() >= limit as usize;
-                let values = newest_comments_chronological(comments, limit as usize);
-
-                let rows: Vec<CommentRow> = values
-                    .iter()
-                    .map(|c| CommentRow {
-                        id: c.id,
-                        author: c.user.display_name.clone(),
-                        created: c.created_on.format("%Y-%m-%d %H:%M").to_string(),
-                        comment_type: if c.inline.is_some() {
-                            "inline".to_string()
-                        } else {
-                            "general".to_string()
-                        },
-                        content: c.content.raw.chars().take(50).collect(),
-                    })
-                    .collect();
-
-                let table = Table::new(rows).to_string();
-                println!("{}", table);
-
-                if hit_limit {
-                    println!(
-                        "Showing the {} most recent comments. Use --limit to see more.",
-                        limit
-                    );
-                }
-
-                Ok(())
-            }
-
-            PrCommands::Pipelines {
+            PrInspectCommands::Pipelines {
                 repo,
                 id,
                 scan_limit,
-            } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
+                cursor,
+            } => pr_pipelines(repo, id, scan_limit, cursor).await,
 
-                let pr = client.get_pull_request(&workspace, &repo_slug, id).await?;
-                let head_commit = pr
-                    .source
-                    .commit
-                    .as_ref()
-                    .map(|c| c.hash.clone())
-                    .context("PR has no head commit hash")?;
-
-                let pipelines = client
-                    .list_pipelines_for_commit(&workspace, &repo_slug, &head_commit, scan_limit)
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&pipelines);
-                }
-
-                if pipelines.is_empty() {
-                    println!(
-                        "No pipelines found for PR #{} head commit {} (scanned {} most recent).",
-                        id,
-                        head_commit.chars().take(12).collect::<String>(),
-                        scan_limit.clamp(1, 100)
-                    );
-                    return Ok(());
-                }
-
-                let rows: Vec<PipelineRow> = pipelines
-                    .iter()
-                    .map(|p| {
-                        let duration = match (p.build_seconds_used, &p.state.name) {
-                            (Some(s), _) => super::pipeline::format_duration(s),
-                            (None, crate::models::PipelineStateName::InProgress) => {
-                                "running...".to_string()
-                            }
-                            _ => "-".to_string(),
-                        };
-
-                        PipelineRow {
-                            build: p.build_number,
-                            status: super::pipeline::format_status(
-                                &p.state.name,
-                                p.state.result.as_ref().map(|r| &r.name),
-                            ),
-                            branch: p.target.ref_name.clone().unwrap_or_else(|| "-".to_string()),
-                            commit: p
-                                .target
-                                .commit
-                                .as_ref()
-                                .map(|c| c.hash.chars().take(12).collect())
-                                .unwrap_or_else(|| "-".to_string()),
-                            triggered: p.created_on.format("%Y-%m-%d %H:%M").to_string(),
-                            duration,
-                        }
-                    })
-                    .collect();
-
-                println!("{}", Table::new(rows));
-
-                Ok(())
-            }
-
-            PrCommands::ViewComment {
+            PrInspectCommands::Commits {
                 repo,
                 id,
-                comment_id,
-            } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
+                limit,
+                cursor,
+            } => pr_commits(repo, id, limit, cursor).await,
 
-                let comment = client
-                    .get_pr_comment(&workspace, &repo_slug, id, comment_id)
-                    .await?;
+            PrInspectCommands::Statuses { repo, id } => pr_statuses(repo, id).await,
 
-                if super::output_json() {
-                    return super::print_json(&comment);
-                }
+            PrInspectCommands::Diffstat {
+                repo,
+                id,
+                limit,
+                cursor,
+            } => pr_diffstat(repo, id, limit, cursor).await,
 
-                println!("{} #{} on PR #{}", "Comment".bold(), comment.id, id);
-                println!("{}", "─".repeat(60));
+            PrInspectCommands::Task { command } => command.run().await,
 
-                println!("{} {}", "Author:".dimmed(), comment.user.display_name);
-                println!(
-                    "{} {}",
-                    "Created:".dimmed(),
-                    comment.created_on.format("%Y-%m-%d %H:%M")
-                );
+            PrInspectCommands::Activity {
+                repo,
+                id,
+                limit,
+                cursor,
+            } => pr_activity(repo, id, limit, cursor).await,
 
-                if let Some(updated) = comment.updated_on {
-                    println!(
-                        "{} {}",
-                        "Updated:".dimmed(),
-                        updated.format("%Y-%m-%d %H:%M")
-                    );
-                }
-
-                if let Some(inline) = &comment.inline {
-                    let line = inline.to.or(inline.from);
-                    let location = match line {
-                        Some(l) => format!("{}:{}", inline.path, l),
-                        None => inline.path.clone(),
-                    };
-                    println!("{} inline", "Type:".dimmed());
-                    println!("{} {}", "File:".dimmed(), location.cyan());
-                } else {
-                    println!("{} general", "Type:".dimmed());
-                }
-
-                println!();
-                println!("{}", comment.content.raw);
-
-                if let Some(links) = &comment.links {
-                    if let Some(html) = &links.html {
-                        println!();
-                        println!("{} {}", "URL:".dimmed(), html.href.cyan());
-                    }
-                }
-
-                Ok(())
-            }
-
-            PrCommands::Commits { repo, id, limit } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                let commits = client
-                    .list_pr_commits(&workspace, &repo_slug, id, Some(limit.clamp(1, 100)))
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&commits.values);
-                }
-
-                if commits.values.is_empty() {
-                    println!("No commits found");
-                    return Ok(());
-                }
-
-                let rows: Vec<CommitRow> = commits
-                    .values
-                    .iter()
-                    .map(|c| CommitRow {
-                        hash: c.hash.chars().take(12).collect(),
-                        date: c
-                            .date
-                            .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
-                            .unwrap_or_else(|| "-".to_string()),
-                        message: first_line_truncated(c.message.as_deref().unwrap_or(""), 60),
-                    })
-                    .collect();
-
-                println!("{}", Table::new(rows));
-
-                if commits.next.is_some() {
-                    println!(
-                        "{} More commits available; use --limit to see more.",
-                        "ℹ".blue()
-                    );
-                }
-
-                Ok(())
-            }
-
-            PrCommands::Statuses { repo, id } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                let statuses = client.list_pr_statuses(&workspace, &repo_slug, id).await?;
-
-                if super::output_json() {
-                    return super::print_json(&statuses);
-                }
-
-                if statuses.is_empty() {
-                    println!("No build statuses found");
-                    return Ok(());
-                }
-
-                let rows: Vec<StatusRow> = statuses
-                    .iter()
-                    .map(|s| StatusRow {
-                        key: s.key.clone().unwrap_or_else(|| "-".to_string()),
-                        name: s.name.clone().unwrap_or_else(|| "-".to_string()),
-                        state: format_commit_status_state(s.state.as_deref().unwrap_or("-")),
-                        url: s.url.clone().unwrap_or_else(|| "-".to_string()),
-                    })
-                    .collect();
-
-                println!("{}", Table::new(rows));
-
-                Ok(())
-            }
-
-            PrCommands::Diffstat { repo, id, limit } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let limit = effective_limit(limit);
-                let client = BitbucketClient::from_stored().await?;
-
-                let diffstat = client
-                    .get_pr_diffstat(&workspace, &repo_slug, id, Some(limit))
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&diffstat.values);
-                }
-
-                if diffstat.values.is_empty() {
-                    println!("No changes found");
-                    return Ok(());
-                }
-
-                let rows: Vec<DiffstatRow> = diffstat
-                    .values
-                    .iter()
-                    .map(|e| {
-                        let file = e
-                            .new
-                            .as_ref()
-                            .and_then(|f| f.path.clone())
-                            .or_else(|| e.old.as_ref().and_then(|f| f.path.clone()))
-                            .unwrap_or_else(|| "-".to_string());
-
-                        DiffstatRow {
-                            status: e.status.clone().unwrap_or_else(|| "-".to_string()),
-                            file,
-                            added: e
-                                .lines_added
-                                .map(|n| n.to_string())
-                                .unwrap_or_else(|| "-".to_string()),
-                            removed: e
-                                .lines_removed
-                                .map(|n| n.to_string())
-                                .unwrap_or_else(|| "-".to_string()),
-                        }
-                    })
-                    .collect();
-
-                println!("{}", Table::new(rows));
-
-                let total_added: u64 = diffstat.values.iter().filter_map(|e| e.lines_added).sum();
-                let total_removed: u64 =
-                    diffstat.values.iter().filter_map(|e| e.lines_removed).sum();
-                println!(
-                    "{} files changed, {} insertions(+), {} deletions(-)",
-                    diffstat.values.len(),
-                    total_added.to_string().green(),
-                    total_removed.to_string().red()
-                );
-
-                if diffstat.next.is_some() {
-                    println!(
-                        "{} More changed files available; use --limit to see more.",
-                        "ℹ".blue()
-                    );
-                }
-
-                Ok(())
-            }
-
-            PrCommands::Task { command } => command.run().await,
-
-            PrCommands::Activity { repo, id, limit } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                let activity = client
-                    .list_pr_activity(&workspace, &repo_slug, id, Some(limit.clamp(1, 100)))
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&activity.values);
-                }
-
-                if activity.values.is_empty() {
-                    println!("No activity found");
-                    return Ok(());
-                }
-
-                for entry in &activity.values {
-                    println!("{}", format_activity_line(entry));
-                }
-
-                if activity.next.is_some() {
-                    println!(
-                        "{} More activity available; use --limit to see more.",
-                        "ℹ".blue()
-                    );
-                }
-
-                Ok(())
-            }
-
-            PrCommands::Patch { repo, id } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                let patch = client.get_pr_patch(&workspace, &repo_slug, id).await?;
-                println!("{}", patch);
-
-                Ok(())
-            }
+            PrInspectCommands::Patch { repo, id } => pr_patch(repo, id).await,
         }
     }
+}
+
+async fn pr_list(
+    repo: String,
+    state: Vec<PrState>,
+    query: Option<String>,
+    sort: Option<String>,
+    page: Option<u32>,
+    limit: u32,
+    cursor: Option<String>,
+) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let states: Vec<PullRequestState> = state.into_iter().map(Into::into).collect();
+    let prs = client
+        .list_pull_requests_filtered(
+            &workspace,
+            &repo_slug,
+            crate::api::pullrequests::PrListFilters {
+                states: &states,
+                query: query.as_deref(),
+                sort: sort.as_deref(),
+                page,
+                pagelen: Some(limit.clamp(1, 100)),
+                cursor: cursor.as_deref(),
+            },
+        )
+        .await?;
+
+    if super::output_json() {
+        return print_listing(&prs.values, &PageMeta::of(&prs));
+    }
+
+    if prs.values.is_empty() {
+        println!("No pull requests found");
+        return Ok(());
+    }
+
+    let rows: Vec<PrRow> = prs
+        .values
+        .iter()
+        .map(|pr| PrRow {
+            id: pr.id,
+            title: pr.title.chars().take(50).collect(),
+            author: pr.author.display_name.clone(),
+            state: format_state(&pr.state),
+            updated: pr.updated_on.format("%Y-%m-%d").to_string(),
+        })
+        .collect();
+
+    let table = Table::new(rows).to_string();
+    println!("{}", table);
+
+    if let Some(hint) = more_hint(&PageMeta::of(&prs)) {
+        println!("{hint}");
+    }
+
+    Ok(())
+}
+
+async fn pr_view(repo: String, id: u64, web: bool) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+    let pr = client.get_pull_request(&workspace, &repo_slug, id).await?;
+
+    if web {
+        return super::open_in_browser(pr_html_url(&pr), "PR");
+    }
+
+    if super::output_json() {
+        return super::print_json(&pr);
+    }
+
+    print_pr_summary(&pr);
+    Ok(())
+}
+
+/// The web URL of a pull request, when the API returned one.
+fn pr_html_url(pr: &PullRequest) -> Option<&str> {
+    pr.links
+        .as_ref()?
+        .html
+        .as_ref()
+        .map(|html| html.href.as_str())
+}
+
+/// Print the `pr view` text: header, branches, people, counts, description and URL.
+fn print_pr_summary(pr: &PullRequest) {
+    println!("{} {} #{}", format_state(&pr.state), pr.title.bold(), pr.id);
+    println!("{}", "─".repeat(60));
+
+    println!(
+        "{} {} → {}",
+        "Branches:".dimmed(),
+        pr.source.branch.name.cyan(),
+        pr.destination.branch.name.green()
+    );
+    println!("{} {}", "Author:".dimmed(), pr.author.display_name);
+    println!(
+        "{} {}",
+        "Created:".dimmed(),
+        pr.created_on.format("%Y-%m-%d %H:%M")
+    );
+    println!(
+        "{} {}",
+        "Updated:".dimmed(),
+        pr.updated_on.format("%Y-%m-%d %H:%M")
+    );
+
+    if let Some(count) = pr.comment_count {
+        println!("{} {}", "Comments:".dimmed(), count);
+    }
+    if let Some(tasks) = pr.task_count.filter(|tasks| *tasks > 0) {
+        println!("{} {}", "Tasks:".dimmed(), tasks);
+    }
+
+    let approvals: Vec<_> = pr
+        .participants
+        .iter()
+        .flatten()
+        .filter(|p| p.approved)
+        .map(|p| p.user.display_name.clone())
+        .collect();
+    if !approvals.is_empty() {
+        println!(
+            "{} {}",
+            "Approved by:".dimmed(),
+            approvals.join(", ").green()
+        );
+    }
+
+    if let Some(description) = pr.description.as_deref().filter(|d| !d.is_empty()) {
+        println!();
+        println!("{}", description);
+    }
+
+    if let Some(href) = pr_html_url(pr) {
+        println!();
+        println!("{} {}", "URL:".dimmed(), href.cyan());
+    }
+}
+
+async fn pr_create(
+    repo: String,
+    title: String,
+    source: String,
+    destination: Option<String>,
+    body: Option<String>,
+    close_source_branch: bool,
+    reviewers: Option<String>,
+) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let request = CreatePullRequestRequest {
+        title,
+        source: PullRequestBranchRef {
+            branch: BranchInfo { name: source },
+        },
+        destination: destination.map(|d| PullRequestBranchRef {
+            branch: BranchInfo { name: d },
+        }),
+        description: body,
+        close_source_branch: Some(close_source_branch),
+        reviewers: reviewers.as_deref().map(parse_reviewers),
+    };
+
+    let pr = client
+        .create_pull_request(&workspace, &repo_slug, &request)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&pr);
+    }
+
+    println!("{} Created pull request #{}", "✓".green(), pr.id);
+
+    if let Some(links) = &pr.links {
+        if let Some(html) = &links.html {
+            println!("{} {}", "URL:".dimmed(), html.href.cyan());
+        }
+    }
+
+    Ok(())
+}
+
+async fn pr_edit(
+    repo: String,
+    id: u64,
+    title: Option<String>,
+    body: Option<String>,
+    reviewers: Option<String>,
+    destination: Option<String>,
+) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+
+    let request = UpdatePullRequestRequest {
+        title,
+        description: body,
+        reviewers: reviewers.as_deref().map(parse_reviewers),
+        destination: destination.map(|d| PullRequestBranchRef {
+            branch: BranchInfo { name: d },
+        }),
+    };
+
+    if request.is_empty() {
+        anyhow::bail!(
+            "Nothing to edit: pass at least one of --title, --body, --reviewers, or --destination"
+        );
+    }
+
+    let client = BitbucketClient::from_stored().await?;
+    let pr = client
+        .update_pull_request(&workspace, &repo_slug, id, &request)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&pr);
+    }
+
+    println!("{} Updated pull request #{}", "✓".green(), pr.id);
+
+    Ok(())
+}
+
+async fn pr_merge(
+    repo: String,
+    id: u64,
+    strategy: MergeStrategyArg,
+    message: Option<String>,
+    close_source_branch: bool,
+) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let request = MergePullRequestRequest {
+        merge_type: Some("pullrequest".to_string()),
+        message,
+        close_source_branch: Some(close_source_branch),
+        merge_strategy: Some(strategy.into()),
+    };
+
+    let pr = client
+        .merge_pull_request(&workspace, &repo_slug, id, Some(&request))
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&pr);
+    }
+
+    println!("{} Merged pull request #{}", "✓".green(), pr.id);
+
+    Ok(())
+}
+
+async fn pr_approve(repo: String, id: u64) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    client
+        .approve_pull_request(&workspace, &repo_slug, id)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&serde_json::json!({"ok": true}));
+    }
+
+    println!("{} Approved pull request #{}", "✓".green(), id);
+
+    Ok(())
+}
+
+async fn pr_unapprove(repo: String, id: u64) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    client
+        .unapprove_pull_request(&workspace, &repo_slug, id)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&serde_json::json!({"ok": true}));
+    }
+
+    println!("{} Removed approval from pull request #{}", "✓".green(), id);
+
+    Ok(())
+}
+
+async fn pr_request_changes(repo: String, id: u64) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    client
+        .request_pr_changes(&workspace, &repo_slug, id)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&serde_json::json!({"ok": true}));
+    }
+
+    println!("{} Requested changes on pull request #{}", "✓".green(), id);
+
+    Ok(())
+}
+
+async fn pr_unrequest_changes(repo: String, id: u64) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    client
+        .unrequest_pr_changes(&workspace, &repo_slug, id)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&serde_json::json!({"ok": true}));
+    }
+
+    println!(
+        "{} Withdrew request for changes on pull request #{}",
+        "✓".green(),
+        id
+    );
+
+    Ok(())
+}
+
+async fn pr_decline(repo: String, id: u64) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let pr = client
+        .decline_pull_request(&workspace, &repo_slug, id)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&pr);
+    }
+
+    println!("{} Declined pull request #{}", "✓".green(), id);
+
+    Ok(())
+}
+
+async fn pr_checkout(repo: String, id: u64) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let pr = client.get_pull_request(&workspace, &repo_slug, id).await?;
+    checkout_pr_branch(&pr, &workspace, &repo_slug).await
+}
+
+async fn pr_diff(repo: String, id: u64) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let diff = client.get_pr_diff(&workspace, &repo_slug, id).await?;
+    println!("{}", diff);
+
+    Ok(())
+}
+
+async fn pr_comment(
+    repo: String,
+    id: u64,
+    body: String,
+    path: Option<String>,
+    line: Option<u32>,
+    parent: Option<u64>,
+) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let comment = client
+        .add_pr_comment_full(
+            &workspace,
+            &repo_slug,
+            id,
+            crate::api::pullrequests::PrCommentInput {
+                content: &body,
+                path: path.as_deref(),
+                line,
+                parent,
+            },
+        )
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&comment);
+    }
+
+    println!("{} Added comment to pull request #{}", "✓".green(), id);
+
+    Ok(())
+}
+
+async fn pr_edit_comment(repo: String, id: u64, comment_id: u64, body: String) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let comment = client
+        .update_pr_comment(&workspace, &repo_slug, id, comment_id, &body)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&comment);
+    }
+
+    println!(
+        "{} Updated comment #{} on pull request #{}",
+        "✓".green(),
+        comment_id,
+        id
+    );
+
+    Ok(())
+}
+
+async fn pr_delete_comment(repo: String, id: u64, comment_id: u64, yes: bool) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+
+    if !yes && !super::confirm_or_abort(format!("Delete comment #{} on PR #{}?", comment_id, id))? {
+        return Ok(());
+    }
+
+    let client = BitbucketClient::from_stored().await?;
+    client
+        .delete_pr_comment(&workspace, &repo_slug, id, comment_id)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&serde_json::json!({"ok": true}));
+    }
+
+    println!(
+        "{} Deleted comment #{} from pull request #{}",
+        "✓".green(),
+        comment_id,
+        id
+    );
+
+    Ok(())
+}
+
+async fn pr_resolve_comment(repo: String, id: u64, comment_id: u64) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    client
+        .resolve_pr_comment(&workspace, &repo_slug, id, comment_id)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&serde_json::json!({"ok": true}));
+    }
+
+    println!(
+        "{} Resolved comment thread #{} on pull request #{}",
+        "✓".green(),
+        comment_id,
+        id
+    );
+
+    Ok(())
+}
+
+async fn pr_unresolve_comment(repo: String, id: u64, comment_id: u64) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    client
+        .unresolve_pr_comment(&workspace, &repo_slug, id, comment_id)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&serde_json::json!({"ok": true}));
+    }
+
+    println!(
+        "{} Reopened comment thread #{} on pull request #{}",
+        "✓".green(),
+        comment_id,
+        id
+    );
+
+    Ok(())
+}
+
+async fn pr_list_comments(repo: String, id: u64, limit: u32, cursor: Option<String>) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    // A cursor, or JSON that reports its page, reads one page of
+    // the newest comments so the next older page can follow.
+    if cursor.is_some() || (super::output_json() && super::page_info()) {
+        let page = client
+            .list_pr_comments_page(
+                &workspace,
+                &repo_slug,
+                id,
+                effective_limit(limit),
+                cursor.as_deref(),
+            )
+            .await?;
+        let meta = PageMeta::of(&page);
+        let len = page.values.len();
+        let values = newest_comments_chronological(page.values, len);
+        if super::output_json() {
+            return print_listing(&values, &meta);
+        }
+        print_comment_rows(&values);
+        if let Some(hint) = more_hint(&meta) {
+            println!("{hint}");
+        }
+        return Ok(());
+    }
+
+    let comments = client
+        .list_recent_pr_comments(&workspace, &repo_slug, id, limit as usize)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&newest_comments_chronological(comments, limit as usize));
+    }
+
+    if comments.is_empty() {
+        println!("No comments found");
+        return Ok(());
+    }
+
+    let hit_limit = comments.len() >= limit as usize;
+    let values = newest_comments_chronological(comments, limit as usize);
+
+    print_comment_rows(&values);
+
+    if hit_limit {
+        println!(
+            "Showing the {} most recent comments. Use --limit to see more.",
+            limit
+        );
+    }
+
+    Ok(())
+}
+
+async fn pr_pipelines(
+    repo: String,
+    id: u64,
+    scan_limit: u32,
+    cursor: Option<String>,
+) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let pr = client.get_pull_request(&workspace, &repo_slug, id).await?;
+    let head_commit = pr
+        .source
+        .commit
+        .as_ref()
+        .map(|c| c.hash.clone())
+        .context("PR has no head commit hash")?;
+
+    let pipelines = client
+        .list_pipelines_for_commit(
+            &workspace,
+            &repo_slug,
+            &head_commit,
+            scan_limit,
+            cursor.as_deref(),
+        )
+        .await?;
+    let meta = PageMeta::of(&pipelines);
+    let pipelines = pipelines.values;
+
+    if super::output_json() {
+        return print_listing(&pipelines, &meta);
+    }
+
+    if pipelines.is_empty() {
+        println!(
+            "No pipelines found for PR #{} head commit {} (scanned {} most recent).",
+            id,
+            head_commit.chars().take(12).collect::<String>(),
+            scan_limit.clamp(1, 100)
+        );
+        return Ok(());
+    }
+
+    let rows: Vec<PipelineRow> = pipelines
+        .iter()
+        .map(|p| {
+            let duration = match (p.build_seconds_used, &p.state.name) {
+                (Some(s), _) => super::pipeline::format_duration(s),
+                (None, crate::models::PipelineStateName::InProgress) => "running...".to_string(),
+                _ => "-".to_string(),
+            };
+
+            PipelineRow {
+                build: p.build_number,
+                status: super::pipeline::format_status(
+                    &p.state.name,
+                    p.state.result.as_ref().map(|r| &r.name),
+                ),
+                branch: p.target.ref_name.clone().unwrap_or_else(|| "-".to_string()),
+                commit: p
+                    .target
+                    .commit
+                    .as_ref()
+                    .map(|c| c.hash.chars().take(12).collect())
+                    .unwrap_or_else(|| "-".to_string()),
+                triggered: p.created_on.format("%Y-%m-%d %H:%M").to_string(),
+                duration,
+            }
+        })
+        .collect();
+
+    println!("{}", Table::new(rows));
+
+    Ok(())
+}
+
+async fn pr_view_comment(repo: String, id: u64, comment_id: u64) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let comment = client
+        .get_pr_comment(&workspace, &repo_slug, id, comment_id)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&comment);
+    }
+
+    println!("{} #{} on PR #{}", "Comment".bold(), comment.id, id);
+    println!("{}", "─".repeat(60));
+
+    println!("{} {}", "Author:".dimmed(), comment.user.display_name);
+    println!(
+        "{} {}",
+        "Created:".dimmed(),
+        comment.created_on.format("%Y-%m-%d %H:%M")
+    );
+
+    if let Some(updated) = comment.updated_on {
+        println!(
+            "{} {}",
+            "Updated:".dimmed(),
+            updated.format("%Y-%m-%d %H:%M")
+        );
+    }
+
+    if let Some(inline) = &comment.inline {
+        let line = inline.to.or(inline.from);
+        let location = match line {
+            Some(l) => format!("{}:{}", inline.path, l),
+            None => inline.path.clone(),
+        };
+        println!("{} inline", "Type:".dimmed());
+        println!("{} {}", "File:".dimmed(), location.cyan());
+    } else {
+        println!("{} general", "Type:".dimmed());
+    }
+
+    println!();
+    println!("{}", comment.content.raw);
+
+    if let Some(links) = &comment.links {
+        if let Some(html) = &links.html {
+            println!();
+            println!("{} {}", "URL:".dimmed(), html.href.cyan());
+        }
+    }
+
+    Ok(())
+}
+
+async fn pr_commits(repo: String, id: u64, limit: u32, cursor: Option<String>) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let commits = client
+        .list_pr_commits(
+            &workspace,
+            &repo_slug,
+            id,
+            Some(limit.clamp(1, 100)),
+            cursor.as_deref(),
+        )
+        .await?;
+
+    if super::output_json() {
+        return print_listing(&commits.values, &PageMeta::of(&commits));
+    }
+
+    if commits.values.is_empty() {
+        println!("No commits found");
+        return Ok(());
+    }
+
+    let rows: Vec<CommitRow> = commits
+        .values
+        .iter()
+        .map(|c| CommitRow {
+            hash: c.hash.chars().take(12).collect(),
+            date: c
+                .date
+                .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
+                .unwrap_or_else(|| "-".to_string()),
+            message: first_line_truncated(c.message.as_deref().unwrap_or(""), 60),
+        })
+        .collect();
+
+    println!("{}", Table::new(rows));
+
+    if let Some(hint) = more_hint(&PageMeta::of(&commits)) {
+        println!("{hint}");
+    }
+
+    Ok(())
+}
+
+async fn pr_statuses(repo: String, id: u64) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let statuses = client.list_pr_statuses(&workspace, &repo_slug, id).await?;
+
+    if super::output_json() {
+        return super::print_json(&statuses);
+    }
+
+    if statuses.is_empty() {
+        println!("No build statuses found");
+        return Ok(());
+    }
+
+    let rows: Vec<StatusRow> = statuses
+        .iter()
+        .map(|s| StatusRow {
+            key: s.key.clone().unwrap_or_else(|| "-".to_string()),
+            name: s.name.clone().unwrap_or_else(|| "-".to_string()),
+            state: format_commit_status_state(s.state.as_deref().unwrap_or("-")),
+            url: s.url.clone().unwrap_or_else(|| "-".to_string()),
+        })
+        .collect();
+
+    println!("{}", Table::new(rows));
+
+    Ok(())
+}
+
+async fn pr_diffstat(repo: String, id: u64, limit: u32, cursor: Option<String>) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let limit = effective_limit(limit);
+    let client = BitbucketClient::from_stored().await?;
+
+    let diffstat = client
+        .get_pr_diffstat(&workspace, &repo_slug, id, Some(limit), cursor.as_deref())
+        .await?;
+
+    if super::output_json() {
+        return print_listing(&diffstat.values, &PageMeta::of(&diffstat));
+    }
+
+    if diffstat.values.is_empty() {
+        println!("No changes found");
+        return Ok(());
+    }
+
+    let rows: Vec<DiffstatRow> = diffstat
+        .values
+        .iter()
+        .map(|e| {
+            let file = e
+                .new
+                .as_ref()
+                .and_then(|f| f.path.clone())
+                .or_else(|| e.old.as_ref().and_then(|f| f.path.clone()))
+                .unwrap_or_else(|| "-".to_string());
+
+            DiffstatRow {
+                status: e.status.clone().unwrap_or_else(|| "-".to_string()),
+                file,
+                added: e
+                    .lines_added
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "-".to_string()),
+                removed: e
+                    .lines_removed
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "-".to_string()),
+            }
+        })
+        .collect();
+
+    println!("{}", Table::new(rows));
+
+    let total_added: u64 = diffstat.values.iter().filter_map(|e| e.lines_added).sum();
+    let total_removed: u64 = diffstat.values.iter().filter_map(|e| e.lines_removed).sum();
+    println!(
+        "{} files changed, {} insertions(+), {} deletions(-)",
+        diffstat.values.len(),
+        total_added.to_string().green(),
+        total_removed.to_string().red()
+    );
+
+    if let Some(hint) = more_hint(&PageMeta::of(&diffstat)) {
+        println!("{hint}");
+    }
+
+    Ok(())
+}
+
+async fn pr_activity(repo: String, id: u64, limit: u32, cursor: Option<String>) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let activity = client
+        .list_pr_activity(
+            &workspace,
+            &repo_slug,
+            id,
+            Some(limit.clamp(1, 100)),
+            cursor.as_deref(),
+        )
+        .await?;
+
+    if super::output_json() {
+        return print_listing(&activity.values, &PageMeta::of(&activity));
+    }
+
+    if activity.values.is_empty() {
+        println!("No activity found");
+        return Ok(());
+    }
+
+    for entry in &activity.values {
+        println!("{}", format_activity_line(entry));
+    }
+
+    if let Some(hint) = more_hint(&PageMeta::of(&activity)) {
+        println!("{hint}");
+    }
+
+    Ok(())
+}
+
+async fn pr_patch(repo: String, id: u64) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let patch = client.get_pr_patch(&workspace, &repo_slug, id).await?;
+    println!("{}", patch);
+
+    Ok(())
 }
 
 impl TaskCommands {
     pub async fn run(self) -> Result<()> {
         match self {
-            TaskCommands::List { repo, id } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
+            TaskCommands::List { repo, id } => task_list(repo, id).await,
 
-                let tasks = client.list_pr_tasks(&workspace, &repo_slug, id).await?;
+            TaskCommands::Add { repo, id, body } => task_add(repo, id, body).await,
 
-                if super::output_json() {
-                    return super::print_json(&tasks);
-                }
+            TaskCommands::Resolve { repo, id, task_id } => task_resolve(repo, id, task_id).await,
 
-                if tasks.is_empty() {
-                    println!("No tasks found");
-                    return Ok(());
-                }
-
-                let rows: Vec<TaskRow> = tasks
-                    .iter()
-                    .map(|t| TaskRow {
-                        id: t
-                            .id
-                            .map(|i| i.to_string())
-                            .unwrap_or_else(|| "-".to_string()),
-                        state: match t.state.as_deref() {
-                            Some("RESOLVED") => "RESOLVED".green().to_string(),
-                            Some("UNRESOLVED") => "UNRESOLVED".yellow().to_string(),
-                            Some(other) => other.to_string(),
-                            None => "-".to_string(),
-                        },
-                        content: first_line_truncated(
-                            t.content
-                                .as_ref()
-                                .and_then(|c| c.raw.as_deref())
-                                .unwrap_or(""),
-                            60,
-                        ),
-                    })
-                    .collect();
-
-                println!("{}", Table::new(rows));
-
-                Ok(())
-            }
-
-            TaskCommands::Add { repo, id, body } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                let task = client
-                    .add_pr_task(&workspace, &repo_slug, id, &body)
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&task);
-                }
-
-                match task.id {
-                    Some(task_id) => println!(
-                        "{} Added task #{} to pull request #{}",
-                        "✓".green(),
-                        task_id,
-                        id
-                    ),
-                    None => println!("{} Added task to pull request #{}", "✓".green(), id),
-                }
-
-                Ok(())
-            }
-
-            TaskCommands::Resolve { repo, id, task_id } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                let task = client
-                    .update_pr_task(&workspace, &repo_slug, id, task_id, None, Some("RESOLVED"))
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&task);
-                }
-
-                println!(
-                    "{} Resolved task #{} on pull request #{}",
-                    "✓".green(),
-                    task_id,
-                    id
-                );
-
-                Ok(())
-            }
-
-            TaskCommands::Reopen { repo, id, task_id } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                let task = client
-                    .update_pr_task(
-                        &workspace,
-                        &repo_slug,
-                        id,
-                        task_id,
-                        None,
-                        Some("UNRESOLVED"),
-                    )
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&task);
-                }
-
-                println!(
-                    "{} Reopened task #{} on pull request #{}",
-                    "✓".green(),
-                    task_id,
-                    id
-                );
-
-                Ok(())
-            }
+            TaskCommands::Reopen { repo, id, task_id } => task_reopen(repo, id, task_id).await,
 
             TaskCommands::Delete {
                 repo,
                 id,
                 task_id,
                 yes,
-            } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-
-                if !yes
-                    && !super::confirm_or_abort(format!("Delete task #{} on PR #{}?", task_id, id))?
-                {
-                    return Ok(());
-                }
-
-                let client = BitbucketClient::from_stored().await?;
-                client
-                    .delete_pr_task(&workspace, &repo_slug, id, task_id)
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&serde_json::json!({"ok": true}));
-                }
-
-                println!(
-                    "{} Deleted task #{} from pull request #{}",
-                    "✓".green(),
-                    task_id,
-                    id
-                );
-
-                Ok(())
-            }
+            } => task_delete(repo, id, task_id, yes).await,
         }
     }
+}
+
+async fn task_list(repo: String, id: u64) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let tasks = client.list_pr_tasks(&workspace, &repo_slug, id).await?;
+
+    if super::output_json() {
+        return print_listing(&tasks, &PageMeta::complete());
+    }
+
+    if tasks.is_empty() {
+        println!("No tasks found");
+        return Ok(());
+    }
+
+    let rows: Vec<TaskRow> = tasks
+        .iter()
+        .map(|t| TaskRow {
+            id: t
+                .id
+                .map(|i| i.to_string())
+                .unwrap_or_else(|| "-".to_string()),
+            state: match t.state.as_deref() {
+                Some("RESOLVED") => "RESOLVED".green().to_string(),
+                Some("UNRESOLVED") => "UNRESOLVED".yellow().to_string(),
+                Some(other) => other.to_string(),
+                None => "-".to_string(),
+            },
+            content: first_line_truncated(
+                t.content
+                    .as_ref()
+                    .and_then(|c| c.raw.as_deref())
+                    .unwrap_or(""),
+                60,
+            ),
+        })
+        .collect();
+
+    println!("{}", Table::new(rows));
+
+    Ok(())
+}
+
+async fn task_add(repo: String, id: u64, body: String) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let task = client
+        .add_pr_task(&workspace, &repo_slug, id, &body)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&task);
+    }
+
+    match task.id {
+        Some(task_id) => println!(
+            "{} Added task #{} to pull request #{}",
+            "✓".green(),
+            task_id,
+            id
+        ),
+        None => println!("{} Added task to pull request #{}", "✓".green(), id),
+    }
+
+    Ok(())
+}
+
+async fn task_resolve(repo: String, id: u64, task_id: u64) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let task = client
+        .update_pr_task(&workspace, &repo_slug, id, task_id, None, Some("RESOLVED"))
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&task);
+    }
+
+    println!(
+        "{} Resolved task #{} on pull request #{}",
+        "✓".green(),
+        task_id,
+        id
+    );
+
+    Ok(())
+}
+
+async fn task_reopen(repo: String, id: u64, task_id: u64) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let task = client
+        .update_pr_task(
+            &workspace,
+            &repo_slug,
+            id,
+            task_id,
+            None,
+            Some("UNRESOLVED"),
+        )
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&task);
+    }
+
+    println!(
+        "{} Reopened task #{} on pull request #{}",
+        "✓".green(),
+        task_id,
+        id
+    );
+
+    Ok(())
+}
+
+async fn task_delete(repo: String, id: u64, task_id: u64, yes: bool) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+
+    if !yes && !super::confirm_or_abort(format!("Delete task #{} on PR #{}?", task_id, id))? {
+        return Ok(());
+    }
+
+    let client = BitbucketClient::from_stored().await?;
+    client
+        .delete_pr_task(&workspace, &repo_slug, id, task_id)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&serde_json::json!({"ok": true}));
+    }
+
+    println!(
+        "{} Deleted task #{} from pull request #{}",
+        "✓".green(),
+        task_id,
+        id
+    );
+
+    Ok(())
 }
 
 fn format_state(state: &PullRequestState) -> String {
@@ -1706,6 +1883,15 @@ async fn checkout_pr_branch(pr: &PullRequest, workspace: &str, repo_slug: &str) 
 
     // Make sure `origin` actually points at the repo the PR
     // belongs to before touching the working tree.
+    ensure_origin_is(workspace, repo_slug)?;
+    ensure_not_from_fork(pr, workspace, repo_slug)?;
+
+    println!("Fetching and checking out branch {}...", branch.cyan());
+    fetch_and_checkout(branch)
+}
+
+/// Fail unless the `origin` remote of the current repository is `workspace/repo_slug`.
+fn ensure_origin_is(workspace: &str, repo_slug: &str) -> Result<()> {
     let output = std::process::Command::new("git")
         .args(["remote", "get-url", "origin"])
         .output()
@@ -1726,70 +1912,75 @@ async fn checkout_pr_branch(pr: &PullRequest, workspace: &str, repo_slug: &str) 
             repo_slug
         );
     }
+    Ok(())
+}
 
-    // PRs from forks live in a different repository; fetching
-    // `origin` would not bring their branch down.
-    if let Some(source_repo) = &pr.source.repository {
-        let target = format!("{}/{}", workspace, repo_slug);
-        if !source_repo.full_name.eq_ignore_ascii_case(&target) {
-            anyhow::bail!(
-                "PR #{} comes from fork '{}' — add the fork as a remote and fetch manually",
-                pr.id,
-                source_repo.full_name
-            );
-        }
+/// PRs from forks live in a different repository; fetching `origin` would
+/// not bring their branch down.
+fn ensure_not_from_fork(pr: &PullRequest, workspace: &str, repo_slug: &str) -> Result<()> {
+    let Some(source_repo) = &pr.source.repository else {
+        return Ok(());
+    };
+    let target = format!("{}/{}", workspace, repo_slug);
+    if !source_repo.full_name.eq_ignore_ascii_case(&target) {
+        anyhow::bail!(
+            "PR #{} comes from fork '{}' — add the fork as a remote and fetch manually",
+            pr.id,
+            source_repo.full_name
+        );
     }
+    Ok(())
+}
 
-    println!("Fetching and checking out branch {}...", branch.cyan());
-
-    // Fetch the branch
+/// Fetch `branch` from origin and check it out, fast-forwarding a stale
+/// local branch or creating a tracking branch when none exists.
+fn fetch_and_checkout(branch: &str) -> Result<()> {
     let status = std::process::Command::new("git")
         .args(["fetch", "origin", branch])
         .status()
         .context("Failed to fetch branch")?;
-
     if !status.success() {
         anyhow::bail!("git fetch failed");
     }
 
-    // Checkout the branch
     let status = std::process::Command::new("git")
         .args(["checkout", branch])
         .status()
         .context("Failed to checkout branch")?;
-
     if status.success() {
-        // The local branch may be stale; fast-forward it to the
-        // freshly fetched remote tip when possible.
-        let ff_status = std::process::Command::new("git")
-            .args(["merge", "--ff-only", &format!("origin/{}", branch)])
-            .status()
-            .context("Failed to fast-forward branch")?;
-
-        if ff_status.success() {
-            println!("{} Checked out branch {}", "✓".green(), branch);
-        } else {
-            println!(
-                "{} Checked out branch {}, but it has diverged from origin/{} and could not be fast-forwarded; merge or rebase manually.",
-                "⚠".yellow(),
-                branch,
-                branch
-            );
-        }
-    } else {
-        // Try creating a tracking branch
-        let status = std::process::Command::new("git")
-            .args(["checkout", "-b", branch, &format!("origin/{}", branch)])
-            .status()
-            .context("Failed to create tracking branch")?;
-
-        if status.success() {
-            println!("{} Created and checked out branch {}", "✓".green(), branch);
-        } else {
-            anyhow::bail!("git checkout failed");
-        }
+        return fast_forward_to_origin(branch);
     }
 
+    // Try creating a tracking branch
+    let status = std::process::Command::new("git")
+        .args(["checkout", "-b", branch, &format!("origin/{}", branch)])
+        .status()
+        .context("Failed to create tracking branch")?;
+    if !status.success() {
+        anyhow::bail!("git checkout failed");
+    }
+    println!("{} Created and checked out branch {}", "✓".green(), branch);
+    Ok(())
+}
+
+/// The local branch may be stale; fast-forward it to the freshly fetched
+/// remote tip when possible.
+fn fast_forward_to_origin(branch: &str) -> Result<()> {
+    let ff_status = std::process::Command::new("git")
+        .args(["merge", "--ff-only", &format!("origin/{}", branch)])
+        .status()
+        .context("Failed to fast-forward branch")?;
+
+    if ff_status.success() {
+        println!("{} Checked out branch {}", "✓".green(), branch);
+    } else {
+        println!(
+            "{} Checked out branch {}, but it has diverged from origin/{} and could not be fast-forwarded; merge or rebase manually.",
+            "⚠".yellow(),
+            branch,
+            branch
+        );
+    }
     Ok(())
 }
 
@@ -1817,40 +2008,66 @@ fn format_activity_line(entry: &PrActivity) -> String {
     fn str_at<'a>(value: &'a serde_json::Value, pointer: &'a str) -> Option<&'a str> {
         value.pointer(pointer).and_then(|v| v.as_str())
     }
+    let user = |value: &'_ serde_json::Value| -> String {
+        str_at(value, "/user/display_name")
+            .unwrap_or("unknown")
+            .to_string()
+    };
 
     if let Some(comment) = &entry.comment {
-        format!(
+        return format!(
             "[{}] comment: {} — {}",
             activity_date(comment, "/created_on"),
-            str_at(comment, "/user/display_name").unwrap_or("unknown"),
+            user(comment),
             first_line_truncated(str_at(comment, "/content/raw").unwrap_or(""), 60)
-        )
-    } else if let Some(approval) = &entry.approval {
-        format!(
+        );
+    }
+    if let Some(approval) = &entry.approval {
+        return format!(
             "[{}] approval: approved by {}",
             activity_date(approval, "/date"),
-            str_at(approval, "/user/display_name").unwrap_or("unknown")
-        )
-    } else if let Some(changes_requested) = &entry.changes_requested {
-        format!(
+            user(approval)
+        );
+    }
+    if let Some(changes_requested) = &entry.changes_requested {
+        return format!(
             "[{}] changes-requested: by {}",
             activity_date(changes_requested, "/date"),
-            str_at(changes_requested, "/user/display_name").unwrap_or("unknown")
-        )
-    } else if let Some(update) = &entry.update {
-        format!(
+            user(changes_requested)
+        );
+    }
+    if let Some(update) = &entry.update {
+        return format!(
             "[{}] update: {} by {}",
             activity_date(update, "/date"),
             str_at(update, "/state").unwrap_or("updated"),
             str_at(update, "/author/display_name").unwrap_or("unknown")
-        )
-    } else {
-        "unrecognized activity entry".to_string()
+        );
     }
+    "unrecognized activity entry".to_string()
 }
 
 /// Keep the newest `limit` comments and return them in chronological
 /// (oldest -> newest) display order.
+/// Print comments as the `pr list-comments` table.
+fn print_comment_rows(comments: &[PullRequestComment]) {
+    let rows: Vec<CommentRow> = comments
+        .iter()
+        .map(|c| CommentRow {
+            id: c.id,
+            author: c.user.display_name.clone(),
+            created: c.created_on.format("%Y-%m-%d %H:%M").to_string(),
+            comment_type: if c.inline.is_some() {
+                "inline".to_string()
+            } else {
+                "general".to_string()
+            },
+            content: c.content.raw.chars().take(50).collect(),
+        })
+        .collect();
+    println!("{}", Table::new(rows));
+}
+
 fn newest_comments_chronological(
     mut comments: Vec<PullRequestComment>,
     limit: usize,

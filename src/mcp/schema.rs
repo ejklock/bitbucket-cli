@@ -21,6 +21,9 @@ fn hint(field: &str) -> Option<&'static str> {
         "var" | "secured_var" => "KEY=VALUE",
         "wait" => "wait for the pipeline to finish; long call",
         "limit" => "results per page, max 100",
+        "cursor" => {
+            "next_cursor of a previous page of the same listing, unchanged; fetches the next page"
+        }
         _ => return None,
     })
 }

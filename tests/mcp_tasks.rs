@@ -328,7 +328,7 @@ async fn task_long_call_answers_at_once_and_completes_with_the_child_stdout() {
     assert_ne!(state["result"]["isError"], json!(true), "{state}");
     assert_eq!(
         text_of(&state["result"]),
-        "arg:--output\narg:json\narg:pr\narg:pipelines\narg:acme/web\narg:7\narg:--scan-limit=1\n"
+        "arg:--output\narg:json\narg:pr\narg:pipelines\narg:acme/web\narg:7\narg:--scan-limit=1\narg:--page-info\n"
     );
     session.end();
 }
@@ -383,7 +383,7 @@ async fn synchronous_long_call_without_the_extension_returns_the_output_in_the_c
 
     assert_ne!(result["resultType"], "task", "{result}");
     assert!(
-        text_of(&result).ends_with("arg:--scan-limit=1\n"),
+        text_of(&result).ends_with("arg:--scan-limit=1\narg:--page-info\n"),
         "{result}"
     );
     session.end();

@@ -1,5 +1,6 @@
 use super::*;
-use crate::cli::{Cli, Commands, pr::PrCommands};
+use crate::cli::pr::{PrCommands, PrLifecycleCommands, PrReviewCommands};
+use crate::cli::{Cli, Commands};
 use clap::Parser;
 use serde_json::json;
 
@@ -101,7 +102,8 @@ fn argv_pr_list_repeats_state_flag_per_state() {
             "list",
             "acme/web",
             "--state=open",
-            "--state=merged"
+            "--state=merged",
+            "--page-info"
         ])
     );
 }
@@ -140,6 +142,7 @@ fn argv_every_operation_with_its_required_fields_parses_in_the_cli() {
             title: Some("t".into()),
             source: Some("feature".into()),
             body: Some("b".into()),
+            task_id: Some(5),
             ..pr(op)
         };
         parse(write(&arguments).unwrap());
@@ -199,7 +202,7 @@ fn hostile_text_values_reach_the_child_as_the_value_of_their_own_flag() {
     assert!(argv.contains(&"--body=--delete".to_owned()), "{argv:?}");
     match parse(argv).command {
         Commands::Pr {
-            command: PrCommands::Comment { body, .. },
+            command: PrCommands::Review(PrReviewCommands::Comment { body, .. }),
         } => assert_eq!(body, "--delete"),
         _ => panic!("not parsed as pr comment"),
     }
@@ -215,7 +218,7 @@ fn hostile_text_values_reach_the_child_as_the_value_of_their_own_flag() {
     assert!(argv.contains(&"--source=-x".to_owned()), "{argv:?}");
     match parse(argv).command {
         Commands::Pr {
-            command: PrCommands::Create { title, source, .. },
+            command: PrCommands::Lifecycle(PrLifecycleCommands::Create { title, source, .. }),
         } => {
             assert_eq!(title, "--delete");
             assert_eq!(source, "-x");
@@ -565,4 +568,134 @@ fn a_field_the_tool_does_not_publish_is_still_accepted_and_ignored() {
     let unknown: Result<Arguments, _> =
         serde_json::from_value(json!({"operation": "pr_view", "nonsense": 1}));
     assert!(unknown.is_err(), "an unknown field must be rejected");
+}
+
+#[test]
+fn argv_pr_task_list_is_the_task_list_subcommand_with_page_info() {
+    assert_eq!(
+        read(&pr("pr_task_list")).unwrap(),
+        strings(&[
+            "--output",
+            "json",
+            "pr",
+            "task",
+            "list",
+            "acme/web",
+            "7",
+            "--page-info"
+        ])
+    );
+}
+
+#[test]
+fn argv_pr_task_add_and_resolve_reach_the_task_subcommands() {
+    let add = Arguments {
+        body: Some("fix the typo".into()),
+        ..pr("pr_task_add")
+    };
+    assert_eq!(
+        write(&add).unwrap(),
+        strings(&[
+            "--output",
+            "json",
+            "pr",
+            "task",
+            "add",
+            "acme/web",
+            "7",
+            "--body=fix the typo"
+        ])
+    );
+    let resolve = Arguments {
+        task_id: Some(42),
+        ..pr("pr_task_resolve")
+    };
+    assert_eq!(
+        write(&resolve).unwrap(),
+        strings(&[
+            "--output", "json", "pr", "task", "resolve", "acme/web", "7", "42"
+        ])
+    );
+}
+
+#[test]
+fn argv_pr_task_writes_reject_missing_required_fields() {
+    assert!(write(&pr("pr_task_add")).unwrap_err().contains("body"));
+    assert!(
+        write(&pr("pr_task_resolve"))
+            .unwrap_err()
+            .contains("task_id")
+    );
+}
+
+#[test]
+fn task_operations_are_split_between_the_tools() {
+    assert!(READ_OPERATIONS.contains(&"pr_task_list"));
+    assert!(WRITE_OPERATIONS.contains(&"pr_task_add"));
+    assert!(WRITE_OPERATIONS.contains(&"pr_task_resolve"));
+    assert!(write(&pr("pr_task_list")).is_err());
+    assert!(read(&pr("pr_task_add")).is_err());
+}
+
+const LISTINGS: [&str; 9] = [
+    "pr_list",
+    "pr_diffstat",
+    "pr_commits",
+    "pr_activity",
+    "pr_list_comments",
+    "pr_pipelines",
+    "pr_task_list",
+    "pipeline_list",
+    "repo_list",
+];
+
+#[test]
+fn argv_every_listing_asks_for_page_info_and_nothing_else_does() {
+    for op in READ_OPERATIONS {
+        let arguments = Arguments {
+            comment_id: Some(3),
+            build: Some(4),
+            ..pr(op)
+        };
+        let argv = read(&arguments).unwrap();
+        assert_eq!(
+            argv.contains(&"--page-info".to_owned()),
+            LISTINGS.contains(op),
+            "{op}: {argv:?}"
+        );
+    }
+}
+
+#[test]
+fn argv_cursor_is_forwarded_by_every_paged_listing_and_parses() {
+    for op in LISTINGS.iter().filter(|op| **op != "pr_task_list") {
+        let arguments = Arguments {
+            cursor: Some("ctx=abc&pagelen=25".into()),
+            ..pr(op)
+        };
+        let argv = read(&arguments).unwrap();
+        assert!(
+            argv.contains(&"--cursor=ctx=abc&pagelen=25".to_owned()),
+            "{op}: {argv:?}"
+        );
+        parse(argv);
+    }
+}
+
+#[test]
+fn argv_pr_task_list_takes_no_cursor() {
+    let arguments = Arguments {
+        cursor: Some("page=2".into()),
+        ..pr("pr_task_list")
+    };
+    let argv = read(&arguments).unwrap();
+    assert!(!argv.iter().any(|a| a.starts_with("--cursor")), "{argv:?}");
+}
+
+#[test]
+fn schema_cursor_and_task_id_are_published_with_hints() {
+    let read_fields = published(ToolKind::Read);
+    assert!(read_fields["cursor"]["description"].is_string());
+    assert!(!read_fields.contains_key("task_id"));
+    assert!(published(ToolKind::Write).contains_key("task_id"));
 }

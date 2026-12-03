@@ -44,6 +44,7 @@ pub const READ_OPERATIONS: &[&str] = &[
     "pr_list_comments",
     "pr_view_comment",
     "pr_pipelines",
+    "pr_task_list",
     "pipeline_list",
     "pipeline_view",
     "repo_list",
@@ -60,6 +61,8 @@ pub const WRITE_OPERATIONS: &[&str] = &[
     "pr_request_changes",
     "pr_merge",
     "pr_decline",
+    "pr_task_add",
+    "pr_task_resolve",
     "pipeline_trigger",
     "pipeline_stop",
     "pipeline_rerun",
@@ -98,6 +101,10 @@ pub struct Arguments {
     pub page: Option<u32>,
     /// Maximum number of results of the list operations.
     pub limit: Option<u32>,
+    /// The `next_cursor` a previous page of the same listing returned.
+    pub cursor: Option<String>,
+    /// Task id of pr_task_resolve.
+    pub task_id: Option<u64>,
     /// Number of pipelines pr_pipelines scans.
     pub scan_limit: Option<u32>,
     /// Role filter of repo_list (member, contributor, admin, owner).
@@ -211,7 +218,11 @@ pub fn build_argv(tool: ToolKind, arguments: &Arguments) -> Result<Vec<String>, 
     call.text("profile", &arguments.profile)?;
     call.text("workspace", &arguments.workspace)?;
     call.argv.push(group.to_owned());
-    call.argv.push(command.replace('_', "-"));
+    // `pr_task_*` reaches the nested `pr task <action>` subcommands.
+    match command.strip_prefix("task_") {
+        Some(action) => call.argv.extend(["task".to_owned(), action.to_owned()]),
+        None => call.argv.push(command.replace('_', "-")),
+    }
     call.operation_arguments(operation)?;
     Ok(call.argv)
 }
@@ -330,6 +341,21 @@ fn limit() -> Field {
 fn page() -> Field {
     number("page", |a| a.page.map(u64::from))
 }
+fn cursor() -> Field {
+    text("cursor", |a| &a.cursor)
+}
+/// Asks a listing for `{values, has_more, next_cursor, page, size}`, so the
+/// caller sees when a page is not the whole list.
+fn page_info() -> Field {
+    Field {
+        name: None,
+        kind: Kind::Switch,
+        apply: Box::new(|call| {
+            call.argv.push("--page-info".to_owned());
+            Ok(())
+        }),
+    }
+}
 fn sort() -> Field {
     text("sort", |a| &a.sort)
 }
@@ -355,6 +381,11 @@ fn close_source_branch() -> Field {
     switch("close_source_branch", |a| a.close_source_branch)
 }
 
+/// The fields of a paged listing on one pull request.
+fn listing_of_pr() -> Vec<Field> {
+    vec![repo(), id(), limit(), cursor(), page_info()]
+}
+
 /// The arguments of each operation: the command line it builds.
 static OPERATIONS: LazyLock<Vec<(&str, Vec<Field>)>> = LazyLock::new(|| {
     vec![
@@ -367,6 +398,8 @@ static OPERATIONS: LazyLock<Vec<(&str, Vec<Field>)>> = LazyLock::new(|| {
                 sort(),
                 page(),
                 limit(),
+                cursor(),
+                page_info(),
             ],
         ),
         ("pr_view", vec![repo(), id()]),
@@ -376,10 +409,10 @@ static OPERATIONS: LazyLock<Vec<(&str, Vec<Field>)>> = LazyLock::new(|| {
         ("pr_unapprove", vec![repo(), id()]),
         ("pr_request_changes", vec![repo(), id()]),
         ("pr_decline", vec![repo(), id()]),
-        ("pr_diffstat", vec![repo(), id(), limit()]),
-        ("pr_commits", vec![repo(), id(), limit()]),
-        ("pr_activity", vec![repo(), id(), limit()]),
-        ("pr_list_comments", vec![repo(), id(), limit()]),
+        ("pr_diffstat", listing_of_pr()),
+        ("pr_commits", listing_of_pr()),
+        ("pr_activity", listing_of_pr()),
+        ("pr_list_comments", listing_of_pr()),
         (
             "pr_view_comment",
             vec![repo(), id(), positional("comment_id", |a| a.comment_id)],
@@ -390,8 +423,11 @@ static OPERATIONS: LazyLock<Vec<(&str, Vec<Field>)>> = LazyLock::new(|| {
                 repo(),
                 id(),
                 number("scan_limit", |a| a.scan_limit.map(u64::from)),
+                cursor(),
+                page_info(),
             ],
         ),
+        ("pr_task_list", vec![repo(), id(), page_info()]),
         (
             "pipeline_list",
             vec![
@@ -401,6 +437,8 @@ static OPERATIONS: LazyLock<Vec<(&str, Vec<Field>)>> = LazyLock::new(|| {
                 text("target_branch", |a| &a.target_branch),
                 sort(),
                 page(),
+                cursor(),
+                page_info(),
             ],
         ),
         (
@@ -416,7 +454,15 @@ static OPERATIONS: LazyLock<Vec<(&str, Vec<Field>)>> = LazyLock::new(|| {
         ),
         (
             "repo_list",
-            vec![limit(), text("role", |a| &a.role), query(), sort(), page()],
+            vec![
+                limit(),
+                text("role", |a| &a.role),
+                query(),
+                sort(),
+                page(),
+                cursor(),
+                page_info(),
+            ],
         ),
         ("repo_view", vec![repo()]),
         (
@@ -485,6 +531,14 @@ static OPERATIONS: LazyLock<Vec<(&str, Vec<Field>)>> = LazyLock::new(|| {
             ],
         ),
         ("pipeline_rerun", vec![repo(), build(), wait()]),
+        (
+            "pr_task_add",
+            vec![repo(), id(), required_text("body", |a| &a.body)],
+        ),
+        (
+            "pr_task_resolve",
+            vec![repo(), id(), positional("task_id", |a| a.task_id)],
+        ),
     ]
 });
 
