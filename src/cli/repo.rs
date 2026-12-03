@@ -8,11 +8,116 @@ use tabled::{Table, Tabled};
 
 use super::parse_repo;
 use crate::api::{BitbucketClient, download_url};
-use crate::cli::pagination::{effective_limit, format_size};
+use crate::cli::pagination::{PageMeta, effective_limit, format_size, more_hint, print_listing};
 use crate::models::{CreateRepositoryRequest, UpdateRepositoryRequest};
+
+/// Arguments of the `create` subcommand.
+#[derive(clap::Args)]
+pub struct RepoCreateArgs {
+    /// Workspace slug, `workspace/name`, or just the repository name
+    /// when --workspace or a default workspace supplies the workspace
+    #[arg(value_name = "WORKSPACE_OR_NAME")]
+    pub workspace: String,
+
+    /// Repository name (omit when the first argument already names the repository)
+    pub name: Option<String>,
+
+    /// Repository description
+    #[arg(short, long)]
+    pub description: Option<String>,
+
+    /// Make repository public
+    #[arg(long)]
+    pub public: bool,
+
+    /// Project key to add repository to
+    #[arg(short, long)]
+    pub project: Option<String>,
+
+    /// Fork policy: allow_forks, no_public_forks, no_forks (default: allow_forks when --public, no_public_forks otherwise)
+    #[arg(long)]
+    pub fork_policy: Option<String>,
+
+    /// Primary language
+    #[arg(short, long)]
+    pub language: Option<String>,
+
+    /// Enable or disable the issue tracker (default: enabled)
+    #[arg(long, value_name = "true|false")]
+    pub issues: Option<bool>,
+
+    /// Enable or disable the wiki (default: disabled)
+    #[arg(long, value_name = "true|false")]
+    pub wiki: Option<bool>,
+
+    /// Website URL to show on the repository
+    #[arg(long)]
+    pub website: Option<String>,
+
+    /// Main branch name
+    #[arg(long)]
+    pub main_branch: Option<String>,
+}
+
+/// Arguments of the `update` subcommand.
+#[derive(clap::Args)]
+pub struct RepoUpdateArgs {
+    /// Repository in format workspace/repo-slug
+    pub repo: String,
+
+    /// New repository name (also changes the repository slug)
+    #[arg(long)]
+    pub name: Option<String>,
+
+    /// New description
+    #[arg(short, long)]
+    pub description: Option<String>,
+
+    /// Make repository private
+    #[arg(long, conflicts_with = "public")]
+    pub private: bool,
+
+    /// Make repository public
+    #[arg(long)]
+    pub public: bool,
+
+    /// Primary language
+    #[arg(short, long)]
+    pub language: Option<String>,
+
+    /// Fork policy: allow_forks, no_public_forks, no_forks
+    #[arg(long)]
+    pub fork_policy: Option<String>,
+
+    /// Enable or disable the issue tracker
+    #[arg(long, value_name = "true|false")]
+    pub issues: Option<bool>,
+
+    /// Enable or disable the wiki
+    #[arg(long, value_name = "true|false")]
+    pub wiki: Option<bool>,
+
+    /// Website URL to show on the repository
+    #[arg(long)]
+    pub website: Option<String>,
+
+    /// Main branch name
+    #[arg(long)]
+    pub main_branch: Option<String>,
+}
 
 #[derive(Subcommand)]
 pub enum RepoCommands {
+    #[command(flatten)]
+    Manage(RepoManageCommands),
+    #[command(flatten)]
+    Content(RepoContentCommands),
+    #[command(flatten)]
+    Settings(RepoSettingsCommands),
+}
+
+#[derive(Subcommand)]
+pub enum RepoManageCommands {
     /// List repositories in a workspace
     List {
         /// Workspace slug (defaults to --workspace or the configured default workspace)
@@ -37,8 +142,11 @@ pub enum RepoCommands {
         /// Page number to fetch
         #[arg(long)]
         page: Option<u32>,
-    },
 
+        /// Continue a listing: the next_cursor of a previous page (see --page-info)
+        #[arg(long)]
+        cursor: Option<String>,
+    },
     /// View repository details
     View {
         /// Repository in format workspace/repo-slug
@@ -48,7 +156,6 @@ pub enum RepoCommands {
         #[arg(short, long)]
         web: bool,
     },
-
     /// Clone a repository
     Clone {
         /// Repository in format workspace/repo-slug
@@ -58,100 +165,10 @@ pub enum RepoCommands {
         #[arg(short, long)]
         dir: Option<String>,
     },
-
     /// Create a new repository
-    Create {
-        /// Workspace slug, `workspace/name`, or just the repository name
-        /// when --workspace or a default workspace supplies the workspace
-        #[arg(value_name = "WORKSPACE_OR_NAME")]
-        workspace: String,
-
-        /// Repository name (omit when the first argument already names the repository)
-        name: Option<String>,
-
-        /// Repository description
-        #[arg(short, long)]
-        description: Option<String>,
-
-        /// Make repository public
-        #[arg(long)]
-        public: bool,
-
-        /// Project key to add repository to
-        #[arg(short, long)]
-        project: Option<String>,
-
-        /// Fork policy: allow_forks, no_public_forks, no_forks (default: allow_forks when --public, no_public_forks otherwise)
-        #[arg(long)]
-        fork_policy: Option<String>,
-
-        /// Primary language
-        #[arg(short, long)]
-        language: Option<String>,
-
-        /// Enable or disable the issue tracker (default: enabled)
-        #[arg(long, value_name = "true|false")]
-        issues: Option<bool>,
-
-        /// Enable or disable the wiki (default: disabled)
-        #[arg(long, value_name = "true|false")]
-        wiki: Option<bool>,
-
-        /// Website URL to show on the repository
-        #[arg(long)]
-        website: Option<String>,
-
-        /// Main branch name
-        #[arg(long)]
-        main_branch: Option<String>,
-    },
-
+    Create(RepoCreateArgs),
     /// Update repository settings
-    Update {
-        /// Repository in format workspace/repo-slug
-        repo: String,
-
-        /// New repository name (also changes the repository slug)
-        #[arg(long)]
-        name: Option<String>,
-
-        /// New description
-        #[arg(short, long)]
-        description: Option<String>,
-
-        /// Make repository private
-        #[arg(long, conflicts_with = "public")]
-        private: bool,
-
-        /// Make repository public
-        #[arg(long)]
-        public: bool,
-
-        /// Primary language
-        #[arg(short, long)]
-        language: Option<String>,
-
-        /// Fork policy: allow_forks, no_public_forks, no_forks
-        #[arg(long)]
-        fork_policy: Option<String>,
-
-        /// Enable or disable the issue tracker
-        #[arg(long, value_name = "true|false")]
-        issues: Option<bool>,
-
-        /// Enable or disable the wiki
-        #[arg(long, value_name = "true|false")]
-        wiki: Option<bool>,
-
-        /// Website URL to show on the repository
-        #[arg(long)]
-        website: Option<String>,
-
-        /// Main branch name
-        #[arg(long)]
-        main_branch: Option<String>,
-    },
-
+    Update(RepoUpdateArgs),
     /// Move a repository to a different project in its workspace
     Move {
         /// Repository in format workspace/repo-slug
@@ -160,7 +177,6 @@ pub enum RepoCommands {
         /// Destination project key
         project: String,
     },
-
     /// Fork a repository
     Fork {
         /// Repository to fork in format workspace/repo-slug
@@ -174,7 +190,6 @@ pub enum RepoCommands {
         #[arg(short, long)]
         name: Option<String>,
     },
-
     /// Delete a repository
     Delete {
         /// Repository in format workspace/repo-slug
@@ -184,7 +199,6 @@ pub enum RepoCommands {
         #[arg(short, long)]
         yes: bool,
     },
-
     /// List users watching a repository
     Watchers {
         /// Repository in format workspace/repo-slug
@@ -194,7 +208,10 @@ pub enum RepoCommands {
         #[arg(short, long, default_value = "25")]
         limit: u32,
     },
+}
 
+#[derive(Subcommand)]
+pub enum RepoContentCommands {
     /// List forks of a repository
     Forks {
         /// Repository in format workspace/repo-slug
@@ -204,79 +221,70 @@ pub enum RepoCommands {
         #[arg(short, long, default_value = "25")]
         limit: u32,
     },
-
     /// Manage repository downloads (uploaded file artifacts)
     Download {
         #[command(subcommand)]
         command: DownloadCommands,
     },
-
     /// Manage repository branches
     Branch {
         #[command(subcommand)]
         command: super::branch::BranchCommands,
     },
-
     /// Manage repository tags
     Tag {
         #[command(subcommand)]
         command: super::tag::TagCommands,
     },
-
     /// Work with repository commits
     Commit {
         #[command(subcommand)]
         command: super::commit::CommitCommands,
     },
-
     /// Browse repository files and file contents
     File {
         #[command(subcommand)]
         command: super::file::FileCommands,
     },
-
     /// Manage repository webhooks
     Webhook {
         #[command(subcommand)]
         command: super::webhook::WebhookCommands,
     },
-
     /// Manage branch restrictions (branch permissions)
     BranchRestriction {
         #[command(subcommand)]
         command: super::branch_restriction::BranchRestrictionCommands,
     },
-
     /// Manage default reviewers
     Reviewer {
         #[command(subcommand)]
         command: super::reviewer::ReviewerCommands,
     },
+}
 
+#[derive(Subcommand)]
+pub enum RepoSettingsCommands {
     /// Inspect repository user and group permissions
     Permission {
         #[command(subcommand)]
         command: super::permission::PermissionCommands,
     },
-
     /// Manage repository deploy keys
     DeployKey {
         #[command(subcommand)]
         command: super::deploy::DeployKeyCommands,
     },
-
     /// Manage deployment environments
     Environment {
         #[command(subcommand)]
         command: super::deploy::EnvironmentCommands,
     },
-
     /// View repository deployments
     Deployment {
         #[command(subcommand)]
         command: super::deploy::DeploymentCommands,
     },
-
     /// Manage the repository branching model
     BranchingModel {
         #[command(subcommand)]
@@ -379,450 +387,497 @@ fn repo_rows(repos: &[crate::models::Repository]) -> Vec<RepoRow> {
 impl RepoCommands {
     pub async fn run(self) -> Result<()> {
         match self {
-            RepoCommands::List {
+            RepoCommands::Manage(command) => command.run().await,
+            RepoCommands::Content(command) => command.run().await,
+            RepoCommands::Settings(command) => command.run().await,
+        }
+    }
+}
+
+impl RepoManageCommands {
+    pub async fn run(self) -> Result<()> {
+        match self {
+            RepoManageCommands::List {
                 workspace,
                 limit,
                 role,
                 query,
                 sort,
                 page,
-            } => {
-                let workspace = super::resolve_workspace(workspace)?;
-                let limit = effective_limit(limit);
-                let client = BitbucketClient::from_stored().await?;
-                let repos = client
-                    .list_repositories_filtered(
-                        &workspace,
-                        role.as_deref(),
-                        query.as_deref(),
-                        sort.as_deref(),
-                        page,
-                        Some(limit),
-                    )
-                    .await?;
+                cursor,
+            } => repo_list(workspace, limit, role, query, sort, page, cursor).await,
 
-                if super::output_json() {
-                    return super::print_json(&repos.values);
-                }
+            RepoManageCommands::View { repo, web } => repo_view(repo, web).await,
 
-                if repos.values.is_empty() {
-                    println!("No repositories found in workspace '{}'", workspace);
-                    return Ok(());
-                }
+            RepoManageCommands::Clone { repo, dir } => repo_clone(repo, dir).await,
 
-                let table = Table::new(repo_rows(&repos.values)).to_string();
-                println!("{}", table);
+            RepoManageCommands::Create(args) => repo_create(args).await,
 
-                if repos.next.is_some() {
-                    println!(
-                        "\n{} More repositories available. Use --page {} to see the next page.",
-                        "ℹ".blue(),
-                        page.unwrap_or(1) + 1
-                    );
-                }
+            RepoManageCommands::Update(args) => repo_update(args).await,
 
-                Ok(())
-            }
+            RepoManageCommands::Move { repo, project } => repo_move(repo, project).await,
 
-            RepoCommands::View { repo, web } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-                let repository = client.get_repository(&workspace, &repo_slug).await?;
-
-                if web {
-                    if let Some(links) = &repository.links {
-                        if let Some(html) = &links.html {
-                            open::that(&html.href)?;
-                            println!("Opened {} in browser", html.href.cyan());
-                            return Ok(());
-                        }
-                    }
-                    anyhow::bail!("Could not find repository URL");
-                }
-
-                if super::output_json() {
-                    return super::print_json(&repository);
-                }
-
-                println!("{}", repository.full_name.bold());
-                println!("{}", "─".repeat(50));
-
-                if let Some(desc) = &repository.description {
-                    if !desc.is_empty() {
-                        println!("{}", desc);
-                        println!();
-                    }
-                }
-
-                println!(
-                    "{} {}",
-                    "Private:".dimmed(),
-                    if repository.is_private.unwrap_or(false) {
-                        "Yes"
-                    } else {
-                        "No"
-                    }
-                );
-                println!(
-                    "{} {}",
-                    "SCM:".dimmed(),
-                    repository.scm.as_deref().unwrap_or("unknown")
-                );
-
-                if let Some(lang) = &repository.language {
-                    if !lang.is_empty() {
-                        println!("{} {}", "Language:".dimmed(), lang);
-                    }
-                }
-
-                if let Some(branch) = &repository.mainbranch {
-                    println!("{} {}", "Main branch:".dimmed(), branch.name);
-                }
-
-                if let Some(size) = repository.size {
-                    let size_mb = size as f64 / (1024.0 * 1024.0);
-                    println!("{} {:.2} MB", "Size:".dimmed(), size_mb);
-                }
-
-                if let Some(created) = repository.created_on {
-                    println!("{} {}", "Created:".dimmed(), created.format("%Y-%m-%d"));
-                }
-
-                if let Some(updated) = repository.updated_on {
-                    println!("{} {}", "Updated:".dimmed(), updated.format("%Y-%m-%d"));
-                }
-
-                if let Some(links) = &repository.links {
-                    println!();
-                    if let Some(html) = &links.html {
-                        println!("{} {}", "Web:".dimmed(), html.href.cyan());
-                    }
-                    if let Some(clone_links) = &links.clone {
-                        for link in clone_links {
-                            println!("{} {} ({})", "Clone:".dimmed(), link.href, link.name);
-                        }
-                    }
-                }
-
-                Ok(())
-            }
-
-            RepoCommands::Clone { repo, dir } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-                let repository = client.get_repository(&workspace, &repo_slug).await?;
-
-                let clone_url = repository
-                    .links
-                    .as_ref()
-                    .and_then(|l| l.clone.as_ref())
-                    .and_then(|links| links.iter().find(|l| l.name == "ssh" || l.name == "https"))
-                    .map(|l| &l.href)
-                    .context("Could not find clone URL")?;
-
-                let target_dir = dir.unwrap_or_else(|| repo_slug.clone());
-
-                println!("Cloning {} into {}...", repo.cyan(), target_dir);
-
-                let status = std::process::Command::new("git")
-                    .args(["clone", clone_url, &target_dir])
-                    .status()
-                    .context("Failed to run git clone")?;
-
-                if status.success() {
-                    println!("{} Successfully cloned repository", "✓".green());
-                } else {
-                    anyhow::bail!("git clone failed");
-                }
-
-                Ok(())
-            }
-
-            RepoCommands::Create {
-                workspace,
-                name,
-                description,
-                public,
-                project,
-                fork_policy,
-                language,
-                issues,
-                wiki,
-                website,
-                main_branch,
-            } => {
-                let (workspace, name) = super::resolve_create_target(workspace, name)?;
-
-                let client = BitbucketClient::from_stored().await?;
-
-                let slug = name.to_lowercase().replace(' ', "-");
-
-                let request = build_create_request(CreateFlags {
-                    name,
-                    description,
-                    public,
-                    project,
-                    fork_policy,
-                    language,
-                    issues,
-                    wiki,
-                    website,
-                    main_branch,
-                });
-
-                let repository = client
-                    .create_repository(&workspace, &slug, &request)
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&repository);
-                }
-
-                println!(
-                    "{} Created repository {}",
-                    "✓".green(),
-                    repository.full_name.cyan()
-                );
-
-                if let Some(links) = &repository.links {
-                    if let Some(html) = &links.html {
-                        println!("{} {}", "URL:".dimmed(), html.href);
-                    }
-                }
-
-                Ok(())
-            }
-
-            RepoCommands::Update {
-                repo,
-                name,
-                description,
-                private,
-                public,
-                language,
-                fork_policy,
-                issues,
-                wiki,
-                website,
-                main_branch,
-            } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-
-                let request = build_update_request(UpdateFlags {
-                    name,
-                    description,
-                    private,
-                    public,
-                    language,
-                    fork_policy,
-                    issues,
-                    wiki,
-                    website,
-                    main_branch,
-                });
-
-                if request.is_empty() {
-                    anyhow::bail!(
-                        "Nothing to update. Pass at least one option, e.g. --description or --private."
-                    );
-                }
-
-                let client = BitbucketClient::from_stored().await?;
-                let updated = client
-                    .update_repository(&workspace, &repo_slug, &request)
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&updated);
-                }
-
-                println!(
-                    "{} Updated repository {}",
-                    "✓".green(),
-                    updated.full_name.cyan()
-                );
-
-                if let Some(new_slug) = &updated.slug {
-                    if new_slug != &repo_slug {
-                        println!(
-                            "{} Repository slug changed: {} → {}",
-                            "ℹ".blue(),
-                            repo_slug,
-                            new_slug.cyan()
-                        );
-                    }
-                }
-
-                Ok(())
-            }
-
-            RepoCommands::Move { repo, project } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-
-                let request = UpdateRepositoryRequest {
-                    project: Some(crate::models::ProjectKey {
-                        key: project.clone(),
-                    }),
-                    ..Default::default()
-                };
-
-                let client = BitbucketClient::from_stored().await?;
-                let updated = client
-                    .update_repository(&workspace, &repo_slug, &request)
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&updated);
-                }
-
-                let project_label = updated
-                    .project
-                    .as_ref()
-                    .map(|p| format!("{} ({})", p.name, p.key))
-                    .unwrap_or(project);
-
-                println!(
-                    "{} Moved {} to project {}",
-                    "✓".green(),
-                    updated.full_name.cyan(),
-                    project_label.cyan()
-                );
-
-                Ok(())
-            }
-
-            RepoCommands::Fork {
+            RepoManageCommands::Fork {
                 repo,
                 workspace,
                 name,
-            } => {
-                let (src_workspace, src_repo) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
+            } => repo_fork(repo, workspace, name).await,
 
-                let forked = client
-                    .fork_repository(
-                        &src_workspace,
-                        &src_repo,
-                        workspace.as_deref(),
-                        name.as_deref(),
-                    )
-                    .await?;
+            RepoManageCommands::Delete { repo, yes } => repo_delete(repo, yes).await,
 
-                if super::output_json() {
-                    return super::print_json(&forked);
-                }
-
-                println!("{} Forked to {}", "✓".green(), forked.full_name.cyan());
-
-                Ok(())
-            }
-
-            RepoCommands::Delete { repo, yes } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-
-                if !yes
-                    && !confirm_or_abort(format!(
-                        "Are you sure you want to delete {}? This cannot be undone!",
-                        repo.red()
-                    ))?
-                {
-                    return Ok(());
-                }
-
-                let client = BitbucketClient::from_stored().await?;
-                client.delete_repository(&workspace, &repo_slug).await?;
-
-                if super::output_json() {
-                    return super::print_json(&serde_json::json!({"ok": true}));
-                }
-
-                println!("{} Deleted repository {}", "✓".green(), repo);
-
-                Ok(())
-            }
-
-            RepoCommands::Watchers { repo, limit } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let limit = effective_limit(limit);
-                let client = BitbucketClient::from_stored().await?;
-                let watchers = client
-                    .list_watchers(&workspace, &repo_slug, Some(limit))
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&watchers.values);
-                }
-
-                if watchers.values.is_empty() {
-                    println!("No watchers found for {}", repo);
-                    return Ok(());
-                }
-
-                let rows: Vec<WatcherRow> = watchers
-                    .values
-                    .iter()
-                    .map(|u| WatcherRow {
-                        name: u.display_name.clone(),
-                        username: u.username.clone().unwrap_or_else(|| "-".to_string()),
-                    })
-                    .collect();
-
-                println!("{}", Table::new(rows));
-
-                if watchers.next.is_some() {
-                    println!(
-                        "\n{} More watchers available. Use --limit to see more.",
-                        "ℹ".blue()
-                    );
-                }
-
-                Ok(())
-            }
-
-            RepoCommands::Forks { repo, limit } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let limit = effective_limit(limit);
-                let client = BitbucketClient::from_stored().await?;
-                let forks = client
-                    .list_forks(&workspace, &repo_slug, Some(limit))
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&forks.values);
-                }
-
-                if forks.values.is_empty() {
-                    println!("No forks found for {}", repo);
-                    return Ok(());
-                }
-
-                println!("{}", Table::new(repo_rows(&forks.values)));
-
-                if forks.next.is_some() {
-                    println!(
-                        "\n{} More forks available. Use --limit to see more.",
-                        "ℹ".blue()
-                    );
-                }
-
-                Ok(())
-            }
-
-            RepoCommands::Download { command } => command.run().await,
-            RepoCommands::Branch { command } => command.run().await,
-            RepoCommands::Tag { command } => command.run().await,
-            RepoCommands::Commit { command } => command.run().await,
-            RepoCommands::File { command } => command.run().await,
-            RepoCommands::Webhook { command } => command.run().await,
-            RepoCommands::BranchRestriction { command } => command.run().await,
-            RepoCommands::Reviewer { command } => command.run().await,
-            RepoCommands::Permission { command } => command.run().await,
-            RepoCommands::DeployKey { command } => command.run().await,
-            RepoCommands::Environment { command } => command.run().await,
-            RepoCommands::Deployment { command } => command.run().await,
-            RepoCommands::BranchingModel { command } => command.run().await,
+            RepoManageCommands::Watchers { repo, limit } => repo_watchers(repo, limit).await,
         }
     }
+}
+
+impl RepoContentCommands {
+    pub async fn run(self) -> Result<()> {
+        match self {
+            RepoContentCommands::Forks { repo, limit } => repo_forks(repo, limit).await,
+
+            RepoContentCommands::Download { command } => command.run().await,
+            RepoContentCommands::Branch { command } => command.run().await,
+            RepoContentCommands::Tag { command } => command.run().await,
+            RepoContentCommands::Commit { command } => command.run().await,
+            RepoContentCommands::File { command } => command.run().await,
+            RepoContentCommands::Webhook { command } => command.run().await,
+            RepoContentCommands::BranchRestriction { command } => command.run().await,
+            RepoContentCommands::Reviewer { command } => command.run().await,
+        }
+    }
+}
+
+impl RepoSettingsCommands {
+    pub async fn run(self) -> Result<()> {
+        match self {
+            RepoSettingsCommands::Permission { command } => command.run().await,
+            RepoSettingsCommands::DeployKey { command } => command.run().await,
+            RepoSettingsCommands::Environment { command } => command.run().await,
+            RepoSettingsCommands::Deployment { command } => command.run().await,
+            RepoSettingsCommands::BranchingModel { command } => command.run().await,
+        }
+    }
+}
+
+async fn repo_list(
+    workspace: Option<String>,
+    limit: u32,
+    role: Option<String>,
+    query: Option<String>,
+    sort: Option<String>,
+    page: Option<u32>,
+    cursor: Option<String>,
+) -> Result<()> {
+    let workspace = super::resolve_workspace(workspace)?;
+    let limit = effective_limit(limit);
+    let client = BitbucketClient::from_stored().await?;
+    let repos = client
+        .list_repositories_filtered(
+            &workspace,
+            crate::api::repos::RepoListFilters {
+                role: role.as_deref(),
+                query: query.as_deref(),
+                sort: sort.as_deref(),
+                page,
+                pagelen: Some(limit),
+                cursor: cursor.as_deref(),
+            },
+        )
+        .await?;
+
+    if super::output_json() {
+        return print_listing(&repos.values, &PageMeta::of(&repos));
+    }
+
+    if repos.values.is_empty() {
+        println!("No repositories found in workspace '{}'", workspace);
+        return Ok(());
+    }
+
+    let table = Table::new(repo_rows(&repos.values)).to_string();
+    println!("{}", table);
+
+    if let Some(hint) = more_hint(&PageMeta::of(&repos)) {
+        println!("\n{hint}");
+    }
+
+    Ok(())
+}
+
+async fn repo_view(repo: String, web: bool) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+    let repository = client.get_repository(&workspace, &repo_slug).await?;
+
+    if web {
+        let href = repository
+            .links
+            .as_ref()
+            .and_then(|links| links.html.as_ref())
+            .map(|html| html.href.as_str());
+        return super::open_in_browser(href, "repository");
+    }
+
+    if super::output_json() {
+        return super::print_json(&repository);
+    }
+
+    print_repo_facts(&repository);
+    if let Some(links) = &repository.links {
+        print_repo_links(links);
+    }
+
+    Ok(())
+}
+
+/// Print the `repo view` header and the repository's settings.
+fn print_repo_facts(repository: &crate::models::Repository) {
+    println!("{}", repository.full_name.bold());
+    println!("{}", "─".repeat(50));
+
+    if let Some(desc) = repository.description.as_deref().filter(|d| !d.is_empty()) {
+        println!("{}", desc);
+        println!();
+    }
+
+    let private = if repository.is_private.unwrap_or(false) {
+        "Yes"
+    } else {
+        "No"
+    };
+    println!("{} {}", "Private:".dimmed(), private);
+    println!(
+        "{} {}",
+        "SCM:".dimmed(),
+        repository.scm.as_deref().unwrap_or("unknown")
+    );
+
+    if let Some(lang) = repository.language.as_deref().filter(|l| !l.is_empty()) {
+        println!("{} {}", "Language:".dimmed(), lang);
+    }
+    if let Some(branch) = &repository.mainbranch {
+        println!("{} {}", "Main branch:".dimmed(), branch.name);
+    }
+    if let Some(size) = repository.size {
+        let size_mb = size as f64 / (1024.0 * 1024.0);
+        println!("{} {:.2} MB", "Size:".dimmed(), size_mb);
+    }
+    if let Some(created) = repository.created_on {
+        println!("{} {}", "Created:".dimmed(), created.format("%Y-%m-%d"));
+    }
+    if let Some(updated) = repository.updated_on {
+        println!("{} {}", "Updated:".dimmed(), updated.format("%Y-%m-%d"));
+    }
+}
+
+/// Print the web and clone links of `repo view`.
+fn print_repo_links(links: &crate::models::RepositoryLinks) {
+    println!();
+    if let Some(html) = &links.html {
+        println!("{} {}", "Web:".dimmed(), html.href.cyan());
+    }
+    for link in links.clone.iter().flatten() {
+        println!("{} {} ({})", "Clone:".dimmed(), link.href, link.name);
+    }
+}
+
+async fn repo_clone(repo: String, dir: Option<String>) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+    let repository = client.get_repository(&workspace, &repo_slug).await?;
+
+    let clone_url = repository
+        .links
+        .as_ref()
+        .and_then(|l| l.clone.as_ref())
+        .and_then(|links| links.iter().find(|l| l.name == "ssh" || l.name == "https"))
+        .map(|l| &l.href)
+        .context("Could not find clone URL")?;
+
+    let target_dir = dir.unwrap_or_else(|| repo_slug.clone());
+
+    println!("Cloning {} into {}...", repo.cyan(), target_dir);
+
+    let status = std::process::Command::new("git")
+        .args(["clone", clone_url, &target_dir])
+        .status()
+        .context("Failed to run git clone")?;
+
+    if status.success() {
+        println!("{} Successfully cloned repository", "✓".green());
+    } else {
+        anyhow::bail!("git clone failed");
+    }
+
+    Ok(())
+}
+
+async fn repo_create(args: RepoCreateArgs) -> Result<()> {
+    let RepoCreateArgs {
+        workspace,
+        name,
+        description,
+        public,
+        project,
+        fork_policy,
+        language,
+        issues,
+        wiki,
+        website,
+        main_branch,
+    } = args;
+    let (workspace, name) = super::resolve_create_target(workspace, name)?;
+
+    let client = BitbucketClient::from_stored().await?;
+
+    let slug = name.to_lowercase().replace(' ', "-");
+
+    let request = build_create_request(CreateFlags {
+        name,
+        description,
+        public,
+        project,
+        fork_policy,
+        language,
+        issues,
+        wiki,
+        website,
+        main_branch,
+    });
+
+    let repository = client
+        .create_repository(&workspace, &slug, &request)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&repository);
+    }
+
+    println!(
+        "{} Created repository {}",
+        "✓".green(),
+        repository.full_name.cyan()
+    );
+
+    if let Some(links) = &repository.links {
+        if let Some(html) = &links.html {
+            println!("{} {}", "URL:".dimmed(), html.href);
+        }
+    }
+
+    Ok(())
+}
+
+async fn repo_update(args: RepoUpdateArgs) -> Result<()> {
+    let RepoUpdateArgs {
+        repo,
+        name,
+        description,
+        private,
+        public,
+        language,
+        fork_policy,
+        issues,
+        wiki,
+        website,
+        main_branch,
+    } = args;
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+
+    let request = build_update_request(UpdateFlags {
+        name,
+        description,
+        private,
+        public,
+        language,
+        fork_policy,
+        issues,
+        wiki,
+        website,
+        main_branch,
+    });
+
+    if request.is_empty() {
+        anyhow::bail!(
+            "Nothing to update. Pass at least one option, e.g. --description or --private."
+        );
+    }
+
+    let client = BitbucketClient::from_stored().await?;
+    let updated = client
+        .update_repository(&workspace, &repo_slug, &request)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&updated);
+    }
+
+    println!(
+        "{} Updated repository {}",
+        "✓".green(),
+        updated.full_name.cyan()
+    );
+
+    if let Some(new_slug) = &updated.slug {
+        if new_slug != &repo_slug {
+            println!(
+                "{} Repository slug changed: {} → {}",
+                "ℹ".blue(),
+                repo_slug,
+                new_slug.cyan()
+            );
+        }
+    }
+
+    Ok(())
+}
+
+async fn repo_move(repo: String, project: String) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+
+    let request = UpdateRepositoryRequest {
+        project: Some(crate::models::ProjectKey {
+            key: project.clone(),
+        }),
+        ..Default::default()
+    };
+
+    let client = BitbucketClient::from_stored().await?;
+    let updated = client
+        .update_repository(&workspace, &repo_slug, &request)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&updated);
+    }
+
+    let project_label = updated
+        .project
+        .as_ref()
+        .map(|p| format!("{} ({})", p.name, p.key))
+        .unwrap_or(project);
+
+    println!(
+        "{} Moved {} to project {}",
+        "✓".green(),
+        updated.full_name.cyan(),
+        project_label.cyan()
+    );
+
+    Ok(())
+}
+
+async fn repo_fork(repo: String, workspace: Option<String>, name: Option<String>) -> Result<()> {
+    let (src_workspace, src_repo) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let forked = client
+        .fork_repository(
+            &src_workspace,
+            &src_repo,
+            workspace.as_deref(),
+            name.as_deref(),
+        )
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&forked);
+    }
+
+    println!("{} Forked to {}", "✓".green(), forked.full_name.cyan());
+
+    Ok(())
+}
+
+async fn repo_delete(repo: String, yes: bool) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+
+    if !yes
+        && !confirm_or_abort(format!(
+            "Are you sure you want to delete {}? This cannot be undone!",
+            repo.red()
+        ))?
+    {
+        return Ok(());
+    }
+
+    let client = BitbucketClient::from_stored().await?;
+    client.delete_repository(&workspace, &repo_slug).await?;
+
+    if super::output_json() {
+        return super::print_json(&serde_json::json!({"ok": true}));
+    }
+
+    println!("{} Deleted repository {}", "✓".green(), repo);
+
+    Ok(())
+}
+
+async fn repo_watchers(repo: String, limit: u32) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let limit = effective_limit(limit);
+    let client = BitbucketClient::from_stored().await?;
+    let watchers = client
+        .list_watchers(&workspace, &repo_slug, Some(limit))
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&watchers.values);
+    }
+
+    if watchers.values.is_empty() {
+        println!("No watchers found for {}", repo);
+        return Ok(());
+    }
+
+    let rows: Vec<WatcherRow> = watchers
+        .values
+        .iter()
+        .map(|u| WatcherRow {
+            name: u.display_name.clone(),
+            username: u.username.clone().unwrap_or_else(|| "-".to_string()),
+        })
+        .collect();
+
+    println!("{}", Table::new(rows));
+
+    if watchers.next.is_some() {
+        println!(
+            "\n{} More watchers available. Use --limit to see more.",
+            "ℹ".blue()
+        );
+    }
+
+    Ok(())
+}
+
+async fn repo_forks(repo: String, limit: u32) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let limit = effective_limit(limit);
+    let client = BitbucketClient::from_stored().await?;
+    let forks = client
+        .list_forks(&workspace, &repo_slug, Some(limit))
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&forks.values);
+    }
+
+    if forks.values.is_empty() {
+        println!("No forks found for {}", repo);
+        return Ok(());
+    }
+
+    println!("{}", Table::new(repo_rows(&forks.values)));
+
+    if forks.next.is_some() {
+        println!(
+            "\n{} More forks available. Use --limit to see more.",
+            "ℹ".blue()
+        );
+    }
+
+    Ok(())
 }
 
 #[derive(Tabled)]
@@ -838,146 +893,152 @@ struct DownloadRow {
 impl DownloadCommands {
     pub async fn run(self) -> Result<()> {
         match self {
-            DownloadCommands::Upload { repo, files } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
+            DownloadCommands::Upload { repo, files } => download_upload(repo, files).await,
 
-                // Resolve each path to (upload-name, path) up front so a bad path
-                // fails before we open a network connection.
-                let uploads: Vec<(String, PathBuf)> = files
-                    .iter()
-                    .map(|p| Ok((upload_name_for(p)?, p.clone())))
-                    .collect::<Result<_>>()?;
+            DownloadCommands::List { repo } => download_list(repo).await,
 
-                // Bitbucket keys downloads by filename, so two inputs with the
-                // same basename would silently overwrite each other server-side.
-                let mut seen = HashSet::new();
-                for (name, _) in &uploads {
-                    if !seen.insert(name.as_str()) {
-                        anyhow::bail!(
-                            "Duplicate upload name '{}': multiple input files share this filename; Bitbucket stores downloads by filename, so one would overwrite the other",
-                            name
-                        );
-                    }
-                }
+            DownloadCommands::Get { repo, name, output } => download_get(repo, name, output).await,
 
-                let client = BitbucketClient::from_stored().await?;
-                client
-                    .upload_downloads(&workspace, &repo_slug, &uploads)
-                    .await?;
-
-                if super::output_json() {
-                    return super::print_json(&serde_json::json!({"ok": true}));
-                }
-
-                for (name, _) in &uploads {
-                    println!(
-                        "{} Uploaded {}",
-                        "✓".green(),
-                        download_url(&workspace, &repo_slug, name).cyan()
-                    );
-                }
-
-                Ok(())
-            }
-
-            DownloadCommands::List { repo } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-                let downloads = client.list_downloads(&workspace, &repo_slug).await?;
-
-                if super::output_json() {
-                    return super::print_json(&downloads);
-                }
-
-                if downloads.is_empty() {
-                    println!("No downloads found in {}", repo);
-                    return Ok(());
-                }
-
-                let rows: Vec<DownloadRow> = downloads
-                    .iter()
-                    .map(|d| DownloadRow {
-                        name: d.name.clone(),
-                        size: d.size.map(format_size).unwrap_or_else(|| "-".to_string()),
-                        downloads: d
-                            .downloads
-                            .map(|n| n.to_string())
-                            .unwrap_or_else(|| "-".to_string()),
-                    })
-                    .collect();
-
-                println!("{}", Table::new(rows));
-
-                Ok(())
-            }
-
-            DownloadCommands::Get { repo, name, output } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-                let client = BitbucketClient::from_stored().await?;
-
-                let bytes = client
-                    .get_download(&workspace, &repo_slug, &name)
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "Failed to download '{}' from {}/{}",
-                            name, workspace, repo_slug
-                        )
-                    })?;
-
-                let output = output.unwrap_or_else(|| PathBuf::from(&name));
-                std::fs::write(&output, &bytes)
-                    .with_context(|| format!("Failed to write '{}'", output.display()))?;
-
-                if super::output_json() {
-                    return super::print_json(&serde_json::json!({
-                        "ok": true,
-                        "path": output.display().to_string(),
-                        "bytes": bytes.len(),
-                    }));
-                }
-
-                println!(
-                    "{} Downloaded {} to {} ({} bytes)",
-                    "✓".green(),
-                    name.cyan(),
-                    output.display(),
-                    bytes.len()
-                );
-
-                Ok(())
-            }
-
-            DownloadCommands::Delete { repo, name, yes } => {
-                let (workspace, repo_slug) = parse_repo(&repo)?;
-
-                if !yes
-                    && !confirm_or_abort(format!("Delete download {} from {}?", name.red(), repo))?
-                {
-                    return Ok(());
-                }
-
-                let client = BitbucketClient::from_stored().await?;
-                client
-                    .delete_download(&workspace, &repo_slug, &name)
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "Failed to delete download '{}' from {}/{}",
-                            name, workspace, repo_slug
-                        )
-                    })?;
-
-                if super::output_json() {
-                    return super::print_json(&serde_json::json!({"ok": true}));
-                }
-
-                println!("{} Deleted download {}", "✓".green(), name);
-
-                Ok(())
-            }
+            DownloadCommands::Delete { repo, name, yes } => download_delete(repo, name, yes).await,
         }
     }
+}
+
+async fn download_upload(repo: String, files: Vec<PathBuf>) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+
+    // Resolve each path to (upload-name, path) up front so a bad path
+    // fails before we open a network connection.
+    let uploads: Vec<(String, PathBuf)> = files
+        .iter()
+        .map(|p| Ok((upload_name_for(p)?, p.clone())))
+        .collect::<Result<_>>()?;
+
+    // Bitbucket keys downloads by filename, so two inputs with the
+    // same basename would silently overwrite each other server-side.
+    let mut seen = HashSet::new();
+    for (name, _) in &uploads {
+        if !seen.insert(name.as_str()) {
+            anyhow::bail!(
+                "Duplicate upload name '{}': multiple input files share this filename; Bitbucket stores downloads by filename, so one would overwrite the other",
+                name
+            );
+        }
+    }
+
+    let client = BitbucketClient::from_stored().await?;
+    client
+        .upload_downloads(&workspace, &repo_slug, &uploads)
+        .await?;
+
+    if super::output_json() {
+        return super::print_json(&serde_json::json!({"ok": true}));
+    }
+
+    for (name, _) in &uploads {
+        println!(
+            "{} Uploaded {}",
+            "✓".green(),
+            download_url(&workspace, &repo_slug, name).cyan()
+        );
+    }
+
+    Ok(())
+}
+
+async fn download_list(repo: String) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+    let downloads = client.list_downloads(&workspace, &repo_slug).await?;
+
+    if super::output_json() {
+        return super::print_json(&downloads);
+    }
+
+    if downloads.is_empty() {
+        println!("No downloads found in {}", repo);
+        return Ok(());
+    }
+
+    let rows: Vec<DownloadRow> = downloads
+        .iter()
+        .map(|d| DownloadRow {
+            name: d.name.clone(),
+            size: d.size.map(format_size).unwrap_or_else(|| "-".to_string()),
+            downloads: d
+                .downloads
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "-".to_string()),
+        })
+        .collect();
+
+    println!("{}", Table::new(rows));
+
+    Ok(())
+}
+
+async fn download_get(repo: String, name: String, output: Option<PathBuf>) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+    let client = BitbucketClient::from_stored().await?;
+
+    let bytes = client
+        .get_download(&workspace, &repo_slug, &name)
+        .await
+        .with_context(|| {
+            format!(
+                "Failed to download '{}' from {}/{}",
+                name, workspace, repo_slug
+            )
+        })?;
+
+    let output = output.unwrap_or_else(|| PathBuf::from(&name));
+    std::fs::write(&output, &bytes)
+        .with_context(|| format!("Failed to write '{}'", output.display()))?;
+
+    if super::output_json() {
+        return super::print_json(&serde_json::json!({
+            "ok": true,
+            "path": output.display().to_string(),
+            "bytes": bytes.len(),
+        }));
+    }
+
+    println!(
+        "{} Downloaded {} to {} ({} bytes)",
+        "✓".green(),
+        name.cyan(),
+        output.display(),
+        bytes.len()
+    );
+
+    Ok(())
+}
+
+async fn download_delete(repo: String, name: String, yes: bool) -> Result<()> {
+    let (workspace, repo_slug) = parse_repo(&repo)?;
+
+    if !yes && !confirm_or_abort(format!("Delete download {} from {}?", name.red(), repo))? {
+        return Ok(());
+    }
+
+    let client = BitbucketClient::from_stored().await?;
+    client
+        .delete_download(&workspace, &repo_slug, &name)
+        .await
+        .with_context(|| {
+            format!(
+                "Failed to delete download '{}' from {}/{}",
+                name, workspace, repo_slug
+            )
+        })?;
+
+    if super::output_json() {
+        return super::print_json(&serde_json::json!({"ok": true}));
+    }
+
+    println!("{} Deleted download {}", "✓".green(), name);
+
+    Ok(())
 }
 
 /// The `repo create` command-line flags, grouped for translation into a

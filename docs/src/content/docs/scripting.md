@@ -18,6 +18,28 @@ bitbucket repo list myworkspace --output json
 - **Confirmation prompts** still run for destructive commands; pass `--yes` for non-interactive use.
 - **Raw-output commands** — `pr diff`, `pr patch`, `commit diff`, `file cat` — emit their raw text unchanged so they stay pipe-friendly.
 
+## Paging through a listing
+
+A bare array does not say whether more pages exist. Add the global `--page-info` flag and these listings print an object instead: `pr list`, `pr list-comments`, `pr activity`, `pr commits`, `pr diffstat`, `pr pipelines`, `pr task list`, `pipeline list` and `repo list`.
+
+```json
+{ "values": [ ... ], "has_more": true, "next_cursor": "ctx=...&pagelen=25", "page": 1, "size": 140 }
+```
+
+Pass `next_cursor` back unchanged with `--cursor` to fetch the next page; stop when `has_more` is `false`. The cursor keeps the filters and page size of the first call. `pr task list` always returns every task, so its `has_more` is `false`. `pr list-comments` with a cursor, or with `--page-info`, returns one page of the newest comments (at most 100), oldest first, and its cursor reaches the older ones.
+
+```bash
+cursor=""
+while :; do
+  page=$(bitbucket pr activity myworkspace/myrepo 42 --output json --page-info ${cursor:+--cursor "$cursor"})
+  echo "$page" | jq -c '.values[]'
+  [ "$(echo "$page" | jq -r .has_more)" = true ] || break
+  cursor=$(echo "$page" | jq -r .next_cursor)
+done
+```
+
+The MCP server always asks for this form, so an agent sees `has_more` and passes `next_cursor` as the `cursor` argument.
+
 ## Examples
 
 Get the clone URL of every repository in a workspace:

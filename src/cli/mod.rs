@@ -43,6 +43,11 @@ pub struct Cli {
     /// Output format for command results
     #[arg(long, global = true, value_enum, default_value_t = OutputFormat::Table)]
     pub output: OutputFormat,
+
+    /// With --output json, print a listing as {values, has_more, next_cursor,
+    /// page, size} instead of a bare array, so a script knows when to page on
+    #[arg(long, global = true)]
+    pub page_info: bool,
 }
 
 /// How command results are rendered.
@@ -118,6 +123,29 @@ pub fn set_output_format(format: OutputFormat) {
 /// True when `--output json` was passed; handlers should emit raw JSON.
 pub fn output_json() -> bool {
     OUTPUT_FORMAT.get().copied() == Some(OutputFormat::Json)
+}
+
+static PAGE_INFO: OnceLock<bool> = OnceLock::new();
+
+/// Record the global `--page-info` choice for this process (set-once, like
+/// [`set_output_format`]).
+pub fn set_page_info(on: bool) {
+    let _ = PAGE_INFO.set(on);
+}
+
+/// True when `--page-info` was passed: JSON listings carry their page position.
+pub fn page_info() -> bool {
+    PAGE_INFO.get().copied() == Some(true)
+}
+
+/// Open `href` in the browser, or fail naming `what` when the API gave no URL.
+pub(crate) fn open_in_browser(href: Option<&str>, what: &str) -> anyhow::Result<()> {
+    let Some(href) = href else {
+        anyhow::bail!("Could not find {} URL", what);
+    };
+    open::that(href)?;
+    println!("Opened {} in browser", colored::Colorize::cyan(href));
+    Ok(())
 }
 
 /// Serialize a value as pretty JSON to stdout.
