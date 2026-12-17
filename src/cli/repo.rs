@@ -318,9 +318,10 @@ pub enum DownloadCommands {
         /// Name of the artifact to download
         name: String,
 
-        /// Output path (defaults to the artifact name in the current directory)
-        #[arg(short, long)]
-        output: Option<PathBuf>,
+        /// Output path (defaults to the artifact name in the current directory).
+        /// Not `--output`: that long name is the global table/json format flag.
+        #[arg(short = 'o', long, value_name = "PATH")]
+        output_file: Option<PathBuf>,
     },
 
     /// Delete an artifact from the repository's downloads area
@@ -897,7 +898,11 @@ impl DownloadCommands {
 
             DownloadCommands::List { repo } => download_list(repo).await,
 
-            DownloadCommands::Get { repo, name, output } => download_get(repo, name, output).await,
+            DownloadCommands::Get {
+                repo,
+                name,
+                output_file,
+            } => download_get(repo, name, output_file).await,
 
             DownloadCommands::Delete { repo, name, yes } => download_delete(repo, name, yes).await,
         }
@@ -977,7 +982,7 @@ async fn download_list(repo: String) -> Result<()> {
     Ok(())
 }
 
-async fn download_get(repo: String, name: String, output: Option<PathBuf>) -> Result<()> {
+async fn download_get(repo: String, name: String, output_file: Option<PathBuf>) -> Result<()> {
     let (workspace, repo_slug) = parse_repo(&repo)?;
     let client = BitbucketClient::from_stored().await?;
 
@@ -991,7 +996,7 @@ async fn download_get(repo: String, name: String, output: Option<PathBuf>) -> Re
             )
         })?;
 
-    let output = output.unwrap_or_else(|| PathBuf::from(&name));
+    let output = output_file.unwrap_or_else(|| PathBuf::from(&name));
     std::fs::write(&output, &bytes)
         .with_context(|| format!("Failed to write '{}'", output.display()))?;
 
@@ -1146,6 +1151,51 @@ fn upload_name_for(path: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_download(args: &[&str]) -> DownloadCommands {
+        use clap::Parser;
+        let mut argv = vec!["bitbucket", "repo", "download"];
+        argv.extend_from_slice(args);
+        match crate::cli::Cli::try_parse_from(argv) {
+            Ok(crate::cli::Cli {
+                command:
+                    crate::cli::Commands::Repo {
+                        command: RepoCommands::Content(RepoContentCommands::Download { command }),
+                    },
+                ..
+            }) => command,
+            Ok(_) => panic!("not a repo download command"),
+            Err(e) => panic!("rejected by the CLI: {e}"),
+        }
+    }
+
+    #[test]
+    fn download_get_defaults_to_the_artifact_name() {
+        assert!(matches!(
+            parse_download(&["get", "acme/web", "app.tar.gz"]),
+            DownloadCommands::Get {
+                output_file: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn download_get_takes_an_output_path_beside_the_global_output_format() {
+        let command = parse_download(&[
+            "get",
+            "acme/web",
+            "app.tar.gz",
+            "-o",
+            "dist/app.tar.gz",
+            "--output",
+            "json",
+        ]);
+        let DownloadCommands::Get { output_file, .. } = command else {
+            panic!("not a download get command");
+        };
+        assert_eq!(output_file, Some(PathBuf::from("dist/app.tar.gz")));
+    }
 
     #[test]
     fn upload_name_takes_final_component() {
